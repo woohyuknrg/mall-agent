@@ -14,6 +14,9 @@ def test_health_check() -> None:
     assert payload["status"] == "ok"
     assert payload["service"] == "agent-service"
     assert payload["sdk"] == "openai-agents"
+    assert payload["session_store"] == "sqlite"
+    assert payload["base_url"]
+    assert payload["wire_api"] in {"chat_completions", "responses"}
 
 
 def test_agent_runtime_builds() -> None:
@@ -22,5 +25,6 @@ def test_agent_runtime_builds() -> None:
     assert agent.name == "Mall Agent"
     assert [tool.name for tool in agent.tools] == [
         "search_products",
+        "get_product_detail",
         "get_product_inventory",
     ]

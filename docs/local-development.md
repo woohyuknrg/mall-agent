@@ -23,7 +23,17 @@ make dev
 curl http://127.0.0.1:8002/api/v1/health
 curl http://127.0.0.1:8001/api/v1/health
 curl http://127.0.0.1:3000/status
+curl http://127.0.0.1:3000/api/agent/health
 ```
+
+## 配置真实对话
+
+1. 复制 `agent-service/.env.example` 为 `agent-service/.env`。
+2. 在 `.env` 中填写 `OPENAI_API_KEY`。
+3. 按需编辑 `agent-service/config.yaml` 中的 `model.name`、`model.base_url`、`api_key_env` 与 `runtime.max_turns`。
+4. 重启服务后打开 <http://127.0.0.1:3000/chat>。
+
+未配置 Key 时 `/chat` 会明确显示“待配置 Key”，三个服务仍可启动并通过基础健康检查。
 
 `/status` 页面显示三种结果：
 
@@ -37,4 +47,4 @@ curl http://127.0.0.1:3000/status
 make check
 ```
 
-该命令适合新环境接入和 CI 前的本地快速验证。它验证三个进程启动、两个健康接口、状态页服务端探测以及最终“启动成功”页面，而不是只检查端口是否被占用。
+该命令适合新环境接入和 CI 前的本地快速验证。它验证三个进程启动、两个健康接口、状态页服务端探测、“启动成功”页面、`/chat` 页面以及 Next.js 到 `agent-service` 的代理链路，而不是只检查端口是否被占用。

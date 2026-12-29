@@ -6,8 +6,8 @@
 
 | 目录 | 技术栈 | 默认地址 | 职责 |
 | --- | --- | --- | --- |
-| `web/` | Node.js、Next.js、TypeScript | `http://127.0.0.1:3000` | 产品演示、Agent 界面与 `/status` 自检页 |
-| `agent-service/` | Python、FastAPI、Uvicorn、OpenAI Agents SDK | `http://127.0.0.1:8001` | Agent 本体、对话接口与业务工具 |
+| `web/` | Node.js、Next.js、TypeScript | `http://127.0.0.1:3000` | 实时导购 `/chat`、产品演示与 `/status` 自检页 |
+| `agent-service/` | Python、FastAPI、Uvicorn、OpenAI Agents SDK | `http://127.0.0.1:8001` | Agent 本体、多轮会话、对话接口与业务工具 |
 | `mall-service/` | Python、FastAPI、Uvicorn | `http://127.0.0.1:8002` | 商品、库存等模拟业务 API |
 | `docs/` | Markdown | - | 架构、设计与课程 Demo 资料 |
 | `codex_sessions/` | Markdown 会话导出 | - | 课程制作过程中导出的精简版 Codex 会话 |
@@ -85,6 +85,7 @@ make dev
 打开以下地址：
 
 - 服务状态：<http://127.0.0.1:3000/status>
+- 实时多轮导购：<http://127.0.0.1:3000/chat>
 - AgentOS 演示：<http://127.0.0.1:3000/demo>
 - Agent API 文档：<http://127.0.0.1:8001/docs>
 - 商城 API 文档：<http://127.0.0.1:8002/docs>
@@ -132,12 +133,56 @@ npm run dev
 
 ## Agent 接口
 
-`POST /api/v1/chat` 会把用户消息交给 OpenAI Agent。Agent 可以调用商城服务查询商品和库存。
+`POST /api/v1/chat` 会把用户消息交给 OpenAI Agent。首次请求不传 `conversation_id`，服务会生成并返回；后续请求携带同一个 ID，Agents SDK 的 `SQLiteSession` 会恢复历史上下文。Agent 可以调用商城服务查询商品详情和库存。
 
 ```bash
 curl -X POST http://127.0.0.1:8001/api/v1/chat \
   -H 'Content-Type: application/json' \
+  -H 'X-User-Id: local-user-001' \
   -d '{"message":"推荐一台一万元以内、适合开发和游戏的笔记本"}'
+
+# 将上一步返回的 conversation_id 放入下一轮请求
+curl -X POST http://127.0.0.1:8001/api/v1/chat \
+  -H 'Content-Type: application/json' \
+  -H 'X-User-Id: local-user-001' \
+  -d '{"conversation_id":"<conversation_id>","message":"我更看重便携性"}'
+```
+
+`/chat` 默认通过 Next.js 代理接收 SSE，逐段显示回复。命令行可以用 `curl -N` 观察同一条链路。省略 `Accept: text/event-stream` 时仍返回完整 JSON。
+
+```bash
+curl -N http://127.0.0.1:3000/api/agent/chat \
+  -H 'Accept: text/event-stream' \
+  -H 'Content-Type: application/json' \
+  -H 'X-User-Id: local-user-001' \
+  -d '{"message":"想买一台轻薄本，需要提供哪些信息？"}'
 ```
 
 未配置 `OPENAI_API_KEY` 时，健康检查仍然通过，但真实对话接口会返回 `503`，便于先完成本地环境验证。
+
+所有会话接口都要求 `X-User-Id` 请求头，服务端按该用户 ID 校验所有权：
+
+- `GET /api/v1/conversations`：当前用户的历史会话列表。
+- `GET /api/v1/conversations/{conversation_id}`：读取会话消息。
+- `PATCH /api/v1/conversations/{conversation_id}`：重命名，请求体为 `{"title":"新标题"}`。
+- `DELETE /api/v1/conversations/{conversation_id}`：删除会话元数据与全部消息。
+
+`/chat` 会在浏览器 localStorage 中生成并保存匿名用户 ID，因此不同浏览器或用户配置之间天然隔离。这是本地匿名隔离方案，不等同于生产级登录鉴权。
+
+## Agent YAML 配置
+
+模型名称、`base_url`、API Key 环境变量名、商城地址、最大轮次与 SQLite 会话路径统一配置在 [`agent-service/config.yaml`](agent-service/config.yaml)：
+
+```yaml
+model:
+  name: deepseek-flash
+  base_url: https://api.deepseek.com/v1
+  wire_api: responses
+  api_key_env: OPENAI_API_KEY
+
+runtime:
+  max_turns: 8
+  session_db_path: data/conversations.sqlite3
+```
+
+`wire_api` 支持 `responses` 与 `chat_completions`。DeepSeek V4.1 Flash 使用 `responses`；兼容 Chat Completions 的服务可设为 `chat_completions`。密钥本身仍通过 `.env` 或运行环境注入，不写入 YAML。修改 YAML 后需要重启服务。`AGENT_CONFIG_FILE` 可切换到另一份 YAML；`AGENT_MALL_SERVICE_URL`、`AGENT_OPENAI_MODEL`、`AGENT_OPENAI_BASE_URL` 保留为本地脚本或部署环境覆盖项。

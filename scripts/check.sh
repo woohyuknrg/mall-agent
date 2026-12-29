@@ -110,4 +110,35 @@ if [[ "$status_html" != *"启动成功"* ]]; then
 fi
 
 echo "✓ /status reports all services ready"
+
+chat_html="$(curl -fsS "http://127.0.0.1:${WEB_PORT}/chat")"
+
+if [[ "$chat_html" != *"告诉我你想买什么"* ]]; then
+  echo "✗ /chat did not render the shopping guide page" >&2
+  show_logs
+  exit 1
+fi
+
+echo "✓ /chat renders the multi-turn shopping guide"
+
+agent_proxy="$(curl -fsS "http://127.0.0.1:${WEB_PORT}/api/agent/health")"
+
+if [[ "$agent_proxy" != *'"service":"agent-service"'* ]]; then
+  echo "✗ Next.js /api/agent/health proxy did not reach agent-service" >&2
+  show_logs
+  exit 1
+fi
+
+echo "✓ /api/agent/health proxy reaches agent-service"
+
+history_json="$(curl -fsS -H 'X-User-Id: self-check-user' \
+  "http://127.0.0.1:${WEB_PORT}/api/agent/conversations")"
+
+if [[ "$history_json" != *'"conversations"'* ]]; then
+  echo "✗ Next.js /api/agent/conversations proxy did not return a conversation list" >&2
+  show_logs
+  exit 1
+fi
+
+echo "✓ /api/agent/conversations proxy returns user-scoped history"
 echo "Self-check passed."

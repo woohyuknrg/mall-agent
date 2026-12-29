@@ -10,6 +10,7 @@ import {
   Boxes,
   ChevronDown,
   CircleUserRound,
+  MessageCircle,
   PanelLeft,
   Search,
   ShoppingBag,
@@ -24,6 +25,7 @@ import { cn } from "@/lib/utils";
 import { DemoProvider, useDemo } from "./demo-context";
 
 const primaryNav = [
+  { href: "/chat", label: "实时导购", icon: MessageCircle, exact: true },
   { href: "/demo", label: "演示总览", icon: Boxes, exact: true },
   { href: "/demo/stage-1", label: "购物助理", icon: ShoppingBag },
   { href: "/demo/stage-2", label: "长期任务", icon: Waypoints },
@@ -82,6 +84,7 @@ function Sidebar() {
   const pathname = usePathname();
   const { activeSession, setActiveSession } = useDemo();
   const isStage1 = pathname === "/demo/stage-1";
+  const isChat = pathname === "/chat";
 
   return (
     <aside className="relative z-20 hidden h-dvh w-[224px] shrink-0 flex-col overflow-hidden bg-[var(--sidebar)] text-white lg:flex">
@@ -133,49 +136,68 @@ function Sidebar() {
       <div className="relative mx-3 my-3 h-px bg-white/[0.075]" />
 
       <div className="relative min-h-0 flex-1 px-3">
-        <div className="flex items-center justify-between px-3 pb-2">
-          <p className="text-[9px] font-semibold uppercase tracking-[0.16em] text-[#696b7d]">
-            最近会话
-          </p>
-          <span className="text-[10px] text-[#696b7d]">3</span>
-        </div>
-        <div className="space-y-0.5">
-          {sessions.map((session) => (
-            <button
-              key={session.id}
-              type="button"
-              onClick={() => setActiveSession(session.id)}
-              className={cn(
-                "flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left transition-colors",
-                isStage1 && activeSession === session.id
-                  ? "bg-white/[0.065] text-white"
-                  : "text-[#9b9dab] hover:bg-white/[0.04] hover:text-white",
-              )}
-            >
-              <span
-                className={cn(
-                  "flex size-6 shrink-0 items-center justify-center rounded-md",
-                  isStage1 && activeSession === session.id
-                    ? "bg-[#3e3b67] text-[#bbb4ff]"
-                    : "bg-white/[0.045] text-[#7f8191]",
-                )}
-              >
-                <Bot className="size-3.5" />
-              </span>
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-[11.5px]">
-                  {session.label}
-                </span>
-                <span className="mt-0.5 block text-[9.5px] text-[#686a7b]">
-                  {session.meta}
-                </span>
-              </span>
-              {isStage1 && activeSession === session.id && (
-                <span className="size-1.5 rounded-full bg-[#9d92ff]" />
-              )}
-            </button>
-          ))}
-        </div>
+        {isChat ? (
+          <div className="px-1 pt-1">
+            <p className="px-2 pb-2 text-[9px] font-semibold uppercase tracking-[0.16em] text-[#696b7d]">
+              实时会话
+            </p>
+            <div className="rounded-xl border border-[#5145a4]/50 bg-[#39356a]/35 p-3">
+              <div className="flex items-center gap-2 text-[#c8c1ff]">
+                <MessageCircle className="size-3.5" />
+                <span className="text-[11px] font-medium">多轮上下文</span>
+              </div>
+              <p className="mt-2 text-[10px] leading-4 text-[#a5a4bd]">
+                当前会话由 SQLiteSession 保存，预算与偏好会在后续轮次继续生效。
+              </p>
+            </div>
+          </div>
+        ) : (
+          <>
+            <div className="flex items-center justify-between px-3 pb-2">
+              <p className="text-[9px] font-semibold uppercase tracking-[0.16em] text-[#696b7d]">
+                最近会话
+              </p>
+              <span className="text-[10px] text-[#696b7d]">3</span>
+            </div>
+            <div className="space-y-0.5">
+              {sessions.map((session) => (
+                <button
+                  key={session.id}
+                  type="button"
+                  onClick={() => setActiveSession(session.id)}
+                  className={cn(
+                    "flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left transition-colors",
+                    isStage1 && activeSession === session.id
+                      ? "bg-white/[0.065] text-white"
+                      : "text-[#9b9dab] hover:bg-white/[0.04] hover:text-white",
+                  )}
+                >
+                  <span
+                    className={cn(
+                      "flex size-6 shrink-0 items-center justify-center rounded-md",
+                      isStage1 && activeSession === session.id
+                        ? "bg-[#3e3b67] text-[#bbb4ff]"
+                        : "bg-white/[0.045] text-[#7f8191]",
+                    )}
+                  >
+                    <Bot className="size-3.5" />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[11.5px]">
+                      {session.label}
+                    </span>
+                    <span className="mt-0.5 block text-[9.5px] text-[#686a7b]">
+                      {session.meta}
+                    </span>
+                  </span>
+                  {isStage1 && activeSession === session.id && (
+                    <span className="size-1.5 rounded-full bg-[#9d92ff]" />
+                  )}
+                </button>
+              ))}
+            </div>
+          </>
+        )}
       </div>
 
       <div className="relative m-3 rounded-xl border border-white/[0.09] bg-white/[0.035] p-3">
@@ -184,12 +206,14 @@ function Sidebar() {
             variant="warning"
             className="border-[#6f5a36] bg-[#3d3324] text-[#f2c983]"
           >
-            演示数据 · Mock
+            {isChat ? "商品数据 · Mock" : "演示数据 · Mock"}
           </Badge>
           <ArrowUpRight className="size-3.5 text-[#727485]" />
         </div>
         <p className="text-[10.5px] leading-4 text-[#9698a8]">
-          所有商品、订单与评估结果均为固定教学样例。
+          {isChat
+            ? "对话连接真实 Agent；商品价格与库存来自本地模拟商城。"
+            : "所有商品、订单与评估结果均为固定教学样例。"}
         </p>
       </div>
 
@@ -213,7 +237,7 @@ function MobileBar() {
     <header className="sticky top-0 z-50 flex h-14 items-center gap-3 border-b border-[var(--line)] bg-[var(--surface)] px-4 lg:hidden">
       <BrandMark />
       <span className="text-sm font-semibold">AgentOS</span>
-      <div className="ml-auto flex items-center gap-1">
+      <div className="ml-auto flex items-center gap-0.5">
         {primaryNav.map((item) => {
           const Icon = item.icon;
           const active = item.exact
@@ -225,7 +249,7 @@ function MobileBar() {
               href={item.href}
               aria-label={item.label}
               className={cn(
-                "flex size-9 items-center justify-center rounded-lg",
+                "flex size-8 items-center justify-center rounded-lg sm:size-9",
                 active
                   ? "bg-[var(--violet-wash)] text-[var(--violet-strong)]"
                   : "text-[var(--muted-foreground)]",

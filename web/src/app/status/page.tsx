@@ -183,8 +183,8 @@ export default async function StatusPage() {
             重新检查
           </a>
           {allReady ? (
-            <a className={styles.forward} href="/demo">
-              打开 AgentOS
+            <a className={styles.forward} href="/chat">
+              开始实时导购
             </a>
           ) : (
             <span className={styles.hint}>

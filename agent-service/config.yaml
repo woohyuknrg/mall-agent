@@ -1,0 +1,19 @@
+app:
+  name: agent-service
+  host: 127.0.0.1
+  port: 8001
+
+mall:
+  base_url: http://127.0.0.1:8002
+  timeout_seconds: 5
+
+model:
+  name: deepseek-flash
+  base_url: https://api.deepseek.com/v1
+  wire_api: responses
+  api_key_env: OPENAI_API_KEY
+
+runtime:
+  max_turns: 8
+  session_db_path: data/conversations.sqlite3
+  tracing_enabled: false

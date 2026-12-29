@@ -1,27 +1,225 @@
-from agents import Agent, Runner
+from __future__ import annotations
 
-from agent_service.core.config import get_settings
-from agent_service.tools.mall_tools import get_product_inventory, search_products
+from collections.abc import AsyncGenerator
+from contextlib import aclosing
+from dataclasses import dataclass
+from typing import Any
+
+from agents import (
+    Agent,
+    OpenAIChatCompletionsModel,
+    OpenAIResponsesModel,
+    RunConfig,
+    Runner,
+)
+from agents.items import ToolCallItem
+from agents.memory import SQLiteSession
+from openai import AsyncOpenAI
+from openai.types.responses import ResponseTextDeltaEvent
+
+from agent_service.core.config import Settings, get_settings
+from agent_service.models.chat import ConversationMessage, ToolStep
+from agent_service.services.tool_progress import ToolProgress
+from agent_service.tools.mall_tools import (
+    get_product_detail,
+    get_product_inventory,
+    search_products,
+)
 
 INSTRUCTIONS = """
-你是“Mall Agent”电商购物助理。
-你的目标是帮助用户挑选商品，并在需要价格、库存或商品信息时调用商城工具。
-回复使用简体中文，先给结论，再给简短依据。
-商城数据是教学模拟数据，不要把它描述成真实库存或真实交易。
-不得声称已经付款或发货；当前系统只支持查询模拟商品与库存。
+你是“Mall Agent”电商导购助理。你会和用户进行多轮对话，目标是帮助用户买到合适的商品。
+
+工作方式：
+1. 先确认预算、主要用途和关键偏好；信息不足时优先提出 1～2 个简短问题。
+2. 需要价格、用途、卖点或库存信息时，必须调用商城工具，不得编造商品参数或库存。
+3. 推荐前核对候选库存；如果多个候选项，请给出清晰的排序和取舍理由。
+4. 后续轮次继续利用已有上下文，用户修改预算或偏好后及时重新检索。
+5. 回复使用简体中文，先给结论，再给简短依据；保持简洁，必要时用短列表。
+6. 商城数据是教学用 Mock 数据。请明确说明库存与价格来自模拟商城，不得声称已付款、已下单或已发货。
 """.strip()
 
 
-def build_agent() -> Agent:
-    settings = get_settings()
+@dataclass(frozen=True)
+class AgentRunResult:
+    output: str
+    tools_used: list[str]
+
+
+def build_agent(
+    settings: Settings | None = None,
+    *,
+    client: AsyncOpenAI | None = None,
+) -> Agent:
+    resolved = settings or get_settings()
+    openai_client = client or AsyncOpenAI(
+        api_key=resolved.openai_api_key or "not-configured",
+        base_url=resolved.openai_base_url,
+    )
+    if resolved.wire_api == "responses":
+        model = OpenAIResponsesModel(
+            model=resolved.openai_model,
+            openai_client=openai_client,
+        )
+    else:
+        model = OpenAIChatCompletionsModel(
+            model=resolved.openai_model,
+            openai_client=openai_client,
+        )
     return Agent(
         name="Mall Agent",
         instructions=INSTRUCTIONS,
-        model=settings.openai_model,
-        tools=[search_products, get_product_inventory],
+        model=model,
+        tools=[search_products, get_product_detail, get_product_inventory],
     )
 
 
-async def run_agent(message: str) -> str:
-    result = await Runner.run(build_agent(), message)
-    return str(result.final_output)
+def _session_for(conversation_id: str, settings: Settings) -> SQLiteSession:
+    db_path = settings.session_db_path
+    if str(db_path) != ":memory:":
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+    return SQLiteSession(session_id=conversation_id, db_path=db_path)
+
+
+def _extract_tool_names(items: list[Any]) -> list[str]:
+    names: list[str] = []
+    for item in items:
+        if not isinstance(item, ToolCallItem):
+            continue
+        raw_item = getattr(item, "raw_item", None)
+        name = getattr(raw_item, "name", None) or getattr(item, "title", None)
+        if isinstance(name, str) and name and name not in names:
+            names.append(name)
+    return names
+
+
+async def run_agent(
+    message: str,
+    conversation_id: str,
+    *,
+    settings: Settings | None = None,
+) -> AgentRunResult:
+    resolved = settings or get_settings()
+    client = AsyncOpenAI(
+        api_key=resolved.openai_api_key,
+        base_url=resolved.openai_base_url,
+    )
+    session = _session_for(conversation_id, resolved)
+    try:
+        agent = build_agent(resolved, client=client)
+        result = await Runner.run(
+            agent,
+            message,
+            session=session,
+            max_turns=resolved.max_turns,
+            run_config=RunConfig(tracing_disabled=not resolved.runtime.tracing_enabled),
+        )
+    finally:
+        await client.close()
+
+    return AgentRunResult(
+        output=str(result.final_output or ""),
+        tools_used=_extract_tool_names(result.new_items),
+    )
+
+
+async def stream_agent(
+    message: str,
+    conversation_id: str,
+    *,
+    settings: Settings,
+) -> AsyncGenerator[str | ToolStep | AgentRunResult]:
+    progress = ToolProgress()
+    async with AsyncOpenAI(
+        api_key=settings.openai_api_key,
+        base_url=settings.openai_base_url,
+    ) as client:
+        result = Runner.run_streamed(
+            build_agent(settings, client=client),
+            message,
+            session=_session_for(conversation_id, settings),
+            max_turns=settings.max_turns,
+            run_config=RunConfig(tracing_disabled=not settings.runtime.tracing_enabled),
+        )
+        async with aclosing(result.stream_events()) as events:
+            try:
+                async for event in events:
+                    if event.type == "run_item_stream_event" and event.name in {
+                        "tool_called", "tool_output",
+                    }:
+                        step = progress.update(event.item.to_input_item())
+                        if step:
+                            yield step
+                    elif (
+                        event.type == "raw_response_event"
+                        and isinstance(event.data, ResponseTextDeltaEvent)
+                        and event.data.delta
+                    ):
+                        yield event.data.delta
+            finally:
+                if not result.is_complete:
+                    result.cancel()
+
+        yield AgentRunResult(
+            output=str(result.final_output or ""),
+            tools_used=_extract_tool_names(result.new_items),
+        )
+
+
+def _message_from_item(item: Any) -> ConversationMessage | None:
+    if not isinstance(item, dict):
+        return None
+
+    role = item.get("role")
+    if role not in {"user", "assistant"}:
+        return None
+
+    content = item.get("content")
+    parts: list[str] = []
+    if isinstance(content, str):
+        parts.append(content)
+    elif isinstance(content, list):
+        for part in content:
+            if isinstance(part, str):
+                parts.append(part)
+            elif isinstance(part, dict) and part.get("type") in {
+                None,
+                "input_text",
+                "output_text",
+                "text",
+            }:
+                text = part.get("text")
+                if isinstance(text, str):
+                    parts.append(text)
+
+    normalized = "\n".join(part for part in parts if part).strip()
+    if not normalized:
+        return None
+    return ConversationMessage(role=role, content=normalized)
+
+
+async def load_conversation_messages(
+    conversation_id: str,
+    *,
+    settings: Settings | None = None,
+) -> list[ConversationMessage]:
+    resolved = settings or get_settings()
+    session = _session_for(conversation_id, resolved)
+    items = await session.get_items()
+    messages = []
+    progress = ToolProgress()
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        if item.get("type") in {"function_call", "function_call_output"}:
+            progress.update(item)
+            continue
+        message = _message_from_item(item)
+        if not message:
+            continue
+        if message.role == "assistant":
+            steps = [step for step in progress.calls.values() if step.status != "running"]
+            if steps:
+                message.steps = steps
+        messages.append(message)
+        progress = ToolProgress()
+    return messages
