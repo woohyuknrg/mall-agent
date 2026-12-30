@@ -1,4 +1,7 @@
+import type { OrderPreview } from "./orders";
+
 export interface ToolStep {
+  order_preview?: OrderPreview | null;
   id: number;
   tool: string;
   status: "running" | "completed" | "failed";

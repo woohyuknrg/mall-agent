@@ -40,7 +40,7 @@ runtime:
 def install_fake_agent(monkeypatch, settings) -> list[str]:
     calls: list[str] = []
 
-    async def fake_run_agent(message: str, conversation_id: str, *, settings):
+    async def fake_run_agent(message: str, conversation_id: str, *, settings, user_id):
         calls.append(conversation_id)
         session = SQLiteSession(
             session_id=conversation_id,
@@ -89,7 +89,7 @@ def test_sse_chat_sends_deltas_and_records_owned_turn(tmp_path: Path, monkeypatc
     settings = make_settings(tmp_path)
     monkeypatch.setattr(router_module, "get_settings", lambda: settings)
 
-    async def fake_stream(message, conversation_id, *, settings):
+    async def fake_stream(message, conversation_id, *, settings, user_id):
         yield ToolStep(id=1, tool="search_products", status="running", text="正在筛选商品")
         yield ToolStep(id=1, tool="search_products", status="completed", text="找到 2 款商品")
         yield "预算\n"
@@ -129,7 +129,7 @@ def test_sse_chat_failure_never_emits_done_or_saves_partial_preview(tmp_path, mo
     settings = make_settings(tmp_path)
     monkeypatch.setattr(router_module, "get_settings", lambda: settings)
 
-    async def failing_stream(message, conversation_id, *, settings):
+    async def failing_stream(message, conversation_id, *, settings, user_id):
         yield "查询中"
         raise RuntimeError("private upstream details")
 
@@ -283,3 +283,45 @@ def test_rename_rejects_blank_title(tmp_path: Path, monkeypatch) -> None:
     )
 
     assert response.status_code == 422
+
+
+def test_confirm_checks_ownership_and_reads_back_the_committed_order(tmp_path, monkeypatch):
+    import httpx
+
+    settings = make_settings(tmp_path)
+    install_fake_agent(monkeypatch, settings)
+    headers = {"X-User-Id": USER_A}
+    chat = client.post("/api/v1/chat", headers=headers, json={"message": "买电脑"}).json()
+    url = "/api/v1/orders/confirm"
+    body = {"conversation_id": chat["conversation_id"], "confirmed": True, "draft_id": "a" * 32}
+    order = {
+        "order_id": "b" * 32, "draft_id": body["draft_id"], "name": "极光",
+        "sku": "NB-B26", "quantity": 2, "price": 9199, "total": 18398, "status": "pending",
+    }
+    calls = []
+
+    def handler(request):
+        calls.append((request.method, request.url.path))
+        assert request.headers["X-User-Id"] == USER_A
+        if request.method == "POST":
+            assert request.headers["Idempotency-Key"] == body["draft_id"]
+            assert json.loads(request.content) == body
+            return httpx.Response(200, json={"order_id": order["order_id"]})
+        if len(calls) == 2:
+            return httpx.Response(503)
+        return httpx.Response(200, json=order)
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real_client(
+        transport=httpx.MockTransport(handler), **kw
+    ))
+    assert client.post(url, headers=headers, json={**body, "confirmed": False}).status_code == 400
+    assert client.post(url, headers={"X-User-Id": USER_B}, json=body).status_code == 404
+    assert client.post(url, headers=headers, json={**body, "sku": "x"}).status_code == 422
+    assert not calls
+    assert client.post(url, headers=headers, json=body).status_code == 502
+    assert client.post(url, headers=headers, json=body).json() == order
+    assert calls == [("POST", "/api/v1/orders"), ("GET", "/api/v1/orders/" + order["order_id"])] * 2
+    client.delete("/api/v1/conversations/" + chat["conversation_id"], headers=headers)
+    assert client.post(url, headers=headers, json=body).status_code == 404
+    assert len(calls) == 4

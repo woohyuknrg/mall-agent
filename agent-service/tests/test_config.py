@@ -44,6 +44,8 @@ def test_yaml_config_drives_runtime_settings(tmp_path: Path) -> None:
     assert settings.app.port == 9001
     assert settings.mall_service_url == "http://127.0.0.1:9102"
     assert settings.mall.timeout_seconds == 9
+    assert settings.mall.transport == "http"
+    assert settings.mall.mcp_url == "http://127.0.0.1:8003/mcp"
     assert settings.openai_model == "qwen-plus"
     assert settings.openai_base_url == "https://llm.example.com/v1"
     assert settings.wire_api == "responses"
@@ -97,3 +99,25 @@ def test_invalid_base_url_is_rejected(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="base_url"):
         load_settings(config_path, environ={}, dotenv_path=None)
+
+
+def test_mcp_configuration_and_override(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        "mall:\n  transport: mcp\n  mcp_url: https://example.org/tools/\nmodel:\n  name: demo\n"
+    )
+    settings = load_settings(path, environ={}, dotenv_path=None)
+    assert settings.mall.transport == "mcp"
+    assert settings.mall.mcp_url == "https://example.org/tools"
+    overridden = load_settings(
+        path, environ={"AGENT_MALL_MCP_URL": "http://localhost:9102/mcp"}, dotenv_path=None
+    )
+    assert overridden.mall.mcp_url == "http://localhost:9102/mcp"
+
+
+@pytest.mark.parametrize("bad", ["transport: grpc", "mcp_url: ftp://example.org"])
+def test_invalid_mall_transport(tmp_path, bad):
+    path = tmp_path / "config.yaml"
+    path.write_text(f"mall:\n  {bad}\nmodel:\n  name: demo\n")
+    with pytest.raises(ValueError):
+        load_settings(path, environ={}, dotenv_path=None)

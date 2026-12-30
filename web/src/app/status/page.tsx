@@ -67,7 +67,9 @@ export default async function StatusPage() {
   const mallServiceUrl =
     process.env.MALL_SERVICE_URL ?? "http://127.0.0.1:8002";
 
-  const [agent, mall] = await Promise.all([
+  const mcpServerUrl = process.env.MCP_SERVER_URL ?? "http://127.0.0.1:8003";
+  const [mcp, agent, mall] = await Promise.all([
+    probeService(`${mcpServerUrl}/health`),
     probeService(`${agentServiceUrl}/api/v1/health`),
     probeService(`${mallServiceUrl}/api/v1/health`),
   ]);
@@ -110,6 +112,16 @@ export default async function StatusPage() {
     },
   ];
 
+  if (agent.payload?.mall_transport === "mcp" || mcp.ready) {
+    services.push({
+      name: "MCP Server",
+      detail: mcp.ready ? "商城工具转发服务在线" : "无法连接 MCP 服务",
+      endpoint: endpointLabel(mcpServerUrl),
+      ready: mcp.ready,
+      configured: true,
+    });
+  }
+
   const allReady = services.every((service) => service.ready);
   const modelNeedsSetup = agent.ready && !agentConfigured;
   const checkedAt = new Intl.DateTimeFormat("zh-CN", {
@@ -141,8 +153,8 @@ export default async function StatusPage() {
           <p className={styles.lead}>
             {allReady
               ? modelNeedsSetup
-                ? "三个服务均已就绪。配置 OPENAI_API_KEY 后即可调用真实 Agent 对话。"
-                : "三个服务均已就绪，可以打开业务页面或调用 Agent 接口。"
+                ? "各服务均已就绪。配置 OPENAI_API_KEY 后即可调用真实 Agent 对话。"
+                : "各服务均已就绪，可以打开业务页面或调用 Agent 接口。"
               : "请查看下方未通过的服务，并确认对应端口已经启动。"}
           </p>
         </div>

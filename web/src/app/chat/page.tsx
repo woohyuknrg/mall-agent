@@ -1,6 +1,7 @@
 "use client";
 
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import {
   ArrowUp,
   Bot,
@@ -15,6 +16,7 @@ import {
   Search,
   Server,
   ShieldCheck,
+  ShoppingBag,
   Sparkles,
   UserRound,
   Wrench,
@@ -26,7 +28,9 @@ import {
   StatusDot,
 } from "@/components/demo/shared";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
+import { OrderCard } from "@/components/chat/order-card";
+import { USER_STORAGE_KEY, useOrders } from "@/lib/orders";
 import {
   ConversationHistoryPanel,
   type ConversationSummary,
@@ -36,7 +40,6 @@ import { isToolStep, readChatStream, type ToolStep } from "@/lib/chat-stream";
 import { cn } from "@/lib/utils";
 
 const STORAGE_KEY = "mall-agent.chat.v1";
-const USER_STORAGE_KEY = "mall-agent.user-id.v1";
 const CONVERSATION_ID_PATTERN = /^[A-Za-z0-9_-]{8,64}$/;
 
 type HealthStatus = "checking" | "online" | "unconfigured" | "offline";
@@ -46,6 +49,7 @@ interface AgentHealth {
   model: string;
   base_url: string;
   wire_api?: string;
+  mall_transport?: "http" | "mcp";
   configured: boolean;
   sdk: string;
   session_store?: string;
@@ -82,6 +86,7 @@ const suggestions = [
 ];
 
 const mockTools = [
+  { name: "prepare_order", detail: "核对商品与数量，生成下单确认卡" },
   { name: "search_products", detail: "按预算、用途与关键词筛选 Mock 商品" },
   { name: "get_product_detail", detail: "读取商品卖点、重量与完整参数" },
   { name: "get_product_inventory", detail: "核对指定 SKU 的当前模拟库存" },
@@ -187,7 +192,12 @@ function AssistantAvatar() {
   );
 }
 
-function MessageItem({ message, streaming }: { message: UiMessage; streaming: boolean }) {
+function MessageItem({ message, streaming, active, store }: {
+  message: UiMessage;
+  streaming: boolean;
+  active: boolean;
+  store: ReturnType<typeof useOrders>;
+}) {
   if (message.role === "user") {
     return (
       <div className="reveal flex justify-end gap-2.5">
@@ -201,6 +211,7 @@ function MessageItem({ message, streaming }: { message: UiMessage; streaming: bo
     );
   }
 
+  const preview = message.steps?.filter((step) => step.tool === "prepare_order").at(-1)?.order_preview;
   return (
     <div className="reveal flex items-start gap-2.5">
       <AssistantAvatar />
@@ -208,6 +219,7 @@ function MessageItem({ message, streaming }: { message: UiMessage; streaming: bo
         <div className="rounded-[15px_15px_15px_5px] border border-[var(--line)] bg-white px-3.5 py-2.5 text-[12.5px] leading-6 text-[#44434b] shadow-[0_2px_10px_rgba(37,35,48,0.025)]">
           <ReplyProgress steps={message.steps} streaming={streaming} hasText={!!message.content} />
           {message.content && <RichText content={message.content} />}
+          {!streaming && preview && <OrderCard preview={preview} active={active} store={store} />}
         </div>
         {message.toolsUsed && message.toolsUsed.length > 0 && (
           <div className="mt-1.5 flex flex-wrap items-center gap-1.5 px-1">
@@ -302,6 +314,7 @@ export default function ChatPage() {
   const [health, setHealth] = useState<AgentHealth | null>(null);
   const [healthStatus, setHealthStatus] = useState<HealthStatus>("checking");
   const [userId, setUserId] = useState<string | null>(null);
+  const store = useOrders(userId, conversationId);
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
@@ -707,6 +720,9 @@ export default function ChatPage() {
             <span className="hidden sm:inline-flex">
               <MockBadge compact />
             </span>
+            <Link href="/orders" aria-label="我的订单" className={buttonVariants({ variant: "outline", size: "sm" })}>
+              <ShoppingBag /><span className="hidden sm:inline">我的订单</span>
+            </Link>
             <Button
               type="button"
               variant="outline"
@@ -779,6 +795,8 @@ export default function ChatPage() {
                     key={message.id}
                     message={message}
                     streaming={message.id === streamingReply?.id}
+                    active={message === visibleMessages.at(-1)}
+                    store={store}
                   />
                 ))}
               </div>
@@ -861,7 +879,7 @@ export default function ChatPage() {
                   placeholder={
                     healthStatus === "unconfigured"
                       ? "配置 OPENAI_API_KEY 后即可开始对话…"
-                      : "描述预算、用途和偏好，例如：一万元以内开发游戏笔记本…"
+                      : "描述需求，或输入「帮我下单极光 Studio 16」…"
                   }
                   className="min-h-9 flex-1 resize-none bg-transparent py-1.5 text-[12px] leading-6 text-[var(--ink)] outline-none placeholder:text-[var(--faint)] disabled:opacity-60"
                 />
@@ -1032,7 +1050,7 @@ export default function ChatPage() {
               </div>
               <p className="mt-3 flex items-start gap-1.5 text-[9.5px] leading-4 text-[var(--faint)]">
                 <CheckCircle2 className="mt-0.5 size-3 shrink-0 text-[var(--success)]" />
-                工具通过 HTTP 调用 mall-service，返回确定性的教学 Mock 数据。
+                工具通过 {health?.mall_transport === "mcp" ? "MCP" : "HTTP"} 调用 mall-service，返回教学 Mock 数据。
               </p>
             </section>
 

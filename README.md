@@ -8,6 +8,7 @@
 | --- | --- | --- | --- |
 | `web/` | Node.js、Next.js、TypeScript | `http://127.0.0.1:3000` | 实时导购 `/chat`、产品演示与 `/status` 自检页 |
 | `agent-service/` | Python、FastAPI、Uvicorn、OpenAI Agents SDK | `http://127.0.0.1:8001` | Agent 本体、多轮会话、对话接口与业务工具 |
+| `mcp-server/` | Python、MCP SDK、Uvicorn | `http://127.0.0.1:8003/mcp` | MCP 工具发现与商城 HTTP 转发 |
 | `mall-service/` | Python、FastAPI、Uvicorn | `http://127.0.0.1:8002` | 商品、库存等模拟业务 API |
 | `docs/` | Markdown | - | 架构、设计与课程 Demo 资料 |
 | `codex_sessions/` | Markdown 会话导出 | - | 课程制作过程中导出的精简版 Codex 会话 |
@@ -26,6 +27,7 @@ mall-agent/
 │   │   ├── tools/          # Agent 可调用工具
 │   │   └── workflows/      # 工作流与编排
 │   └── tests/
+├── mcp-server/              # 独立 MCP Server 和客户端 Demo
 ├── mall-service/
 │   ├── mall_service/
 │   │   ├── api/            # 模拟商城 HTTP 接口
@@ -76,7 +78,7 @@ cp agent-service/.env.example agent-service/.env
 
 ## 启动
 
-一条命令同时启动三个服务：
+一条命令同时启动四个服务：
 
 ```bash
 make dev
@@ -100,7 +102,7 @@ make dev
 make check
 ```
 
-自检脚本会启动三个服务，等待健康检查通过，请求 `/status` 并确认页面显示“启动成功”，最后自动关闭本次启动的进程。
+自检脚本会启动四个服务，等待健康检查通过，请求 `/status` 并确认页面显示“启动成功”，最后自动关闭本次启动的进程。
 
 其他常用命令：
 
@@ -124,12 +126,25 @@ make export-session \
 cd mall-service
 python -m uvicorn mall_service.main:app --reload --port 8002
 
+cd ../mcp-server
+python -m uvicorn mall_mcp.main:app --reload --port 8003
+
 cd ../agent-service
 python -m uvicorn agent_service.main:app --reload --port 8001
 
 cd ../web
 npm run dev
 ```
+
+## MCP 客户端演示
+
+执行 `make mall-mcp` 只启动商城和 MCP Server，或在已有商城时执行 `make mcp-server`。在另一个终端执行 `make mcp-demo`。客户端通过 `http://127.0.0.1:8003/mcp` 发现工具并查询商品、详情和库存，无需模型密钥。参见 [独立运行及订单草稿示例](mcp-server/README.md)。
+
+## 模拟下单与支付
+
+在 [实时导购](http://127.0.0.1:3000/chat) 输入「帮我下单两台极光 Studio 16」。核对确认卡上的商品、件数和总价，点击「确认下单」。订单创建成功后，点击「去订单页支付」，在 [我的订单](http://127.0.0.1:3000/orders) 选择「模拟支付」。刷新页面后可查看已支付状态。
+
+确认卡默认 15 分钟有效，可通过 `agent-service/config.yaml` 的 `mall.draft_ttl_seconds` 调整。同一会话生成新卡后，旧的未确认卡失效。重复确认同一张卡只创建一笔订单。升级前的未确认预览需要重新生成，原有订单仍可在订单页查看。订单与浏览器匿名用户关联，删除会话不删除订单。演示不会实际扣款、发货或扣减库存。
 
 ## Agent 接口
 
@@ -174,6 +189,13 @@ curl -N http://127.0.0.1:3000/api/agent/chat \
 模型名称、`base_url`、API Key 环境变量名、商城地址、最大轮次与 SQLite 会话路径统一配置在 [`agent-service/config.yaml`](agent-service/config.yaml)：
 
 ```yaml
+mall:
+  transport: mcp
+  base_url: http://127.0.0.1:8002
+  mcp_url: http://127.0.0.1:8003/mcp
+  timeout_seconds: 5
+  draft_ttl_seconds: 900
+
 model:
   name: deepseek-flash
   base_url: https://api.deepseek.com/v1
@@ -184,5 +206,7 @@ runtime:
   max_turns: 8
   session_db_path: data/conversations.sqlite3
 ```
+
+将 `mall.transport` 切换为 `http` 或 `mcp` 后重启 agent-service。旧配置未指定时使用 HTTP，省略 `mcp_url` 时使用独立服务地址 `http://127.0.0.1:8003/mcp`。可通过 `GET /api/v1/health` 的 `mall_transport` 查看当前配置。订单确认、回查与支付继续使用 HTTP。
 
 `wire_api` 支持 `responses` 与 `chat_completions`。DeepSeek V4.1 Flash 使用 `responses`；兼容 Chat Completions 的服务可设为 `chat_completions`。密钥本身仍通过 `.env` 或运行环境注入，不写入 YAML。修改 YAML 后需要重启服务。`AGENT_CONFIG_FILE` 可切换到另一份 YAML；`AGENT_MALL_SERVICE_URL`、`AGENT_OPENAI_MODEL`、`AGENT_OPENAI_BASE_URL` 保留为本地脚本或部署环境覆盖项。

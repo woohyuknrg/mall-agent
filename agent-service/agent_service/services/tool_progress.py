@@ -1,12 +1,15 @@
 import json
 from typing import Any
 
-from agent_service.models.chat import ToolStep
+from pydantic import ValidationError
+
+from agent_service.models.chat import OrderPreview, ToolStep
 
 _ACTIONS = {
     "search_products": "筛选商品",
     "get_product_detail": "读取商品详情",
     "get_product_inventory": "核对库存",
+    "prepare_order": "核对下单信息",
 }
 
 
@@ -17,6 +20,8 @@ def _summary(tool: str, output: Any) -> str | None:
             output = json.loads(output)
         except ValueError:
             return None
+    if tool == "search_products" and isinstance(output, dict):
+        output = output.get("result")
     if tool == "search_products" and isinstance(output, list):
         return f"找到 {len(output)} 款符合条件的商品" if output else "未找到符合条件的商品"
     if not isinstance(output, dict) or not isinstance(output.get("name"), str):
@@ -48,12 +53,22 @@ class ToolProgress:
                 id=len(self.calls) + 1, tool=tool, status="running", text=f"正在{_ACTIONS[tool]}"
             )
         elif item.get("type") == "function_call_output" and previous and previous.status == "running":
-            summary = _summary(previous.tool, item.get("output"))
+            output = item.get("output")
+            preview = None
+            if previous.tool == "prepare_order":
+                try:
+                    preview = OrderPreview.model_validate_json(output)
+                except ValidationError:
+                    pass
+                summary = "已核对商品、数量和价格" if preview else None
+            else:
+                summary = _summary(previous.tool, output)
             step = ToolStep(
                 id=previous.id,
                 tool=previous.tool,
                 status="completed" if summary else "failed",
                 text=summary or f"{_ACTIONS[previous.tool]}失败",
+                order_preview=preview,
             )
         else:
             return None

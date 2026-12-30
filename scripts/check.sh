@@ -5,6 +5,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WEB_PORT="${WEB_PORT:-3000}"
 AGENT_PORT="${AGENT_PORT:-8001}"
 MALL_PORT="${MALL_PORT:-8002}"
+MCP_PORT="${MCP_PORT:-8003}"
 PYTHON="${PYTHON:-python3}"
 LOG_DIR="$(mktemp -d "${TMPDIR:-/tmp}/mall-agent-check.XXXXXX")"
 pids=()
@@ -69,7 +70,18 @@ fi
 pids+=("$!")
 
 (
+  cd "$ROOT_DIR/mcp-server"
+  exec env MCP_MALL_URL="http://127.0.0.1:${MALL_PORT}" "$PYTHON" -m uvicorn mall_mcp.main:app \
+    --host 127.0.0.1 \
+    --port "$MCP_PORT"
+) >"$LOG_DIR/mcp-server.log" 2>&1 &
+pids+=("$!")
+
+(
   cd "$ROOT_DIR/agent-service"
+  if [[ "$MCP_PORT" != 8003 ]]; then
+    export AGENT_MALL_MCP_URL="${AGENT_MALL_MCP_URL:-http://127.0.0.1:${MCP_PORT}/mcp}"
+  fi
   exec env AGENT_MALL_SERVICE_URL="http://127.0.0.1:${MALL_PORT}" \
     "$PYTHON" -m uvicorn agent_service.main:app \
     --host 127.0.0.1 \
@@ -81,6 +93,7 @@ pids+=("$!")
   cd "$ROOT_DIR/web"
   exec env \
     AGENT_SERVICE_URL="http://127.0.0.1:${AGENT_PORT}" \
+    MCP_SERVER_URL="http://127.0.0.1:${MCP_PORT}" \
     MALL_SERVICE_URL="http://127.0.0.1:${MALL_PORT}" \
     npm run dev -- --hostname 127.0.0.1 --port "$WEB_PORT"
 ) >"$LOG_DIR/web.log" 2>&1 &
@@ -90,6 +103,16 @@ if ! wait_for_url "http://127.0.0.1:${MALL_PORT}/api/v1/health" "mall-service"; 
   show_logs
   exit 1
 fi
+
+if ! wait_for_url "http://127.0.0.1:${MCP_PORT}/health" "mcp-server"; then
+  show_logs
+  exit 1
+fi
+
+"$PYTHON" "$ROOT_DIR/mcp-server/examples/mcp_client.py" \
+  --url "http://127.0.0.1:${MCP_PORT}/mcp" --tool get_product_inventory \
+  --arguments '{"sku":"NB-B26"}' >"$LOG_DIR/demo.log" || { show_logs; exit 1; }
+echo "✓ MCP inventory tool reaches mall-service"
 
 if ! wait_for_url "http://127.0.0.1:${AGENT_PORT}/api/v1/health" "agent-service"; then
   show_logs

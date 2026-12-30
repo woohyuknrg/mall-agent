@@ -1,10 +1,13 @@
 import json
+from dataclasses import dataclass
 from typing import Any
 
 import httpx
-from agents import function_tool
+from agents import RunContextWrapper, function_tool
+from agents.mcp import MCPServer
 
-from agent_service.core.config import get_settings
+from agent_service.core.config import MallServiceConfig, get_settings
+from agent_service.models.chat import OrderPreview
 
 
 async def _get(path: str, params: dict[str, Any] | None = None) -> Any:
@@ -44,6 +47,46 @@ async def get_product_detail(sku: str) -> str:
     """Get the full mock product detail for a SKU, including price, stock, and highlights."""
     product = await _get(f"/api/v1/products/{sku}")
     return json.dumps(product, ensure_ascii=False)
+
+
+@dataclass(frozen=True)
+class ShoppingContext:
+    user_id: str
+    conversation_id: str
+    mall: MallServiceConfig
+    server: MCPServer | None = None
+
+
+@function_tool
+async def prepare_order(
+    ctx: RunContextWrapper[ShoppingContext], sku: str, quantity: int = 1
+) -> str:
+    """Prepare one confirmation card. This never creates or pays for an order."""
+    shopping = ctx.context
+    arguments = {
+        "conversation_id": shopping.conversation_id,
+        "sku": sku,
+        "quantity": quantity,
+        "ttl_seconds": shopping.mall.draft_ttl_seconds,
+    }
+    if shopping.server:
+        result = await shopping.server.call_tool("prepare_order", arguments)
+        if result.is_error:
+            return json.dumps({"error": result.content[0].text}, ensure_ascii=False)
+        return OrderPreview.model_validate(result.structured_content).model_dump_json()
+
+    async with httpx.AsyncClient(
+        base_url=shopping.mall.base_url, timeout=shopping.mall.timeout_seconds
+    ) as client:
+        response = await client.post(
+            "/api/v1/order-drafts",
+            headers={"X-User-Id": shopping.user_id},
+            json=arguments,
+        )
+        if response.status_code in (404, 409):
+            return json.dumps({"error": response.json()["detail"]}, ensure_ascii=False)
+        response.raise_for_status()
+        return OrderPreview.model_validate(response.json()).model_dump_json()
 
 
 @function_tool

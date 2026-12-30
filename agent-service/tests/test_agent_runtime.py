@@ -79,6 +79,7 @@ def test_run_agent_uses_configured_turns_session_and_tracing(tmp_path: Path, mon
         agent_runtime.run_agent(
             "想买电脑",
             "conv-12345678",
+            user_id="test-user",
             settings=settings,
         )
     )
@@ -107,7 +108,7 @@ def test_stream_agent_yields_text_before_completion_and_cancels_on_close(tmp_pat
     monkeypatch.setattr(agent_runtime.Runner, "run_streamed", run_streamed)
 
     async def scenario():
-        stream = agent_runtime.stream_agent("选电脑", "test-stream", settings=settings)
+        stream = agent_runtime.stream_agent("选电脑", "test-stream", user_id="test-user", settings=settings)
         assert await anext(stream) == "你好"
         await stream.aclose()
 
@@ -188,3 +189,60 @@ def test_history_restores_only_the_associated_turns_steps(tmp_path):
     messages = asyncio.run(scenario())
     assert [len(message.steps) for message in messages] == [0, 1, 0, 0]
     assert messages[1].steps[0].text == "未找到符合条件的商品"
+
+
+def test_order_preview_is_structured_only_on_valid_tool_output():
+    progress = ToolProgress()
+    for call_id, output in [
+        ("one", '{"sku":"NB-B26","name":"极光","price":9199,"quantity":2,"expires_at":123456,"draft_id":"'
+                + "b" * 32 + '"}'),
+        ("two", '{"error":"库存不足"}'),
+    ]:
+        progress.update({"type": "function_call", "call_id": call_id, "name": "prepare_order"})
+        step = progress.update(
+            {"type": "function_call_output", "call_id": call_id, "output": output}
+        )
+        if call_id == "one":
+            assert step.order_preview.quantity == 2
+            assert step.order_preview.price == 9199
+        else:
+            assert step.status == "failed"
+            assert step.order_preview is None
+
+
+def test_mcp_is_scoped_to_user_and_draft_arguments_are_server_controlled(tmp_path):
+    from agents.tool_context import ToolContext
+
+    settings = runtime_settings(tmp_path)
+    mall = settings.mall.model_copy(update={"transport": "mcp", "draft_ttl_seconds": 120})
+    agent = agent_runtime.build_agent(settings.model_copy(update={"mall": mall}), user_id="user-001")
+    assert [tool.name for tool in agent.tools] == ["prepare_order"]
+    server, = agent.mcp_servers
+    assert server.params["headers"] == {"X-User-Id": "user-001"}
+    assert server.params["url"] == mall.mcp_url
+    draft = agent.tools[0]
+    assert set(draft.params_json_schema["properties"]) == {"sku", "quantity"}
+    result = SimpleNamespace(is_error=False, structured_content={
+        "draft_id": "a" * 32, "expires_at": 123456, "sku": "NB-B26",
+        "quantity": 2, "price": 9199, "name": "极光",
+    })
+    mock = Mock(call_tool=AsyncMock(return_value=result))
+    arguments = '{"sku":"NB-B26","quantity":2}'
+    ctx = ToolContext(
+        context=agent_runtime.ShoppingContext("user-001", "conv-001", mall, mock),
+        tool_name="prepare_order", tool_call_id="call_1", tool_arguments=arguments,
+    )
+    output = asyncio.run(draft.on_invoke_tool(ctx, arguments))
+    mock.call_tool.assert_awaited_once_with("prepare_order", {
+        "conversation_id": "conv-001", "ttl_seconds": 120, "sku": "NB-B26", "quantity": 2,
+    })
+    assert "draft_id" in output
+
+
+def test_mcp_search_progress_accepts_structured_result():
+    progress = ToolProgress()
+    progress.update({"type": "function_call", "call_id": "a", "name": "search_products"})
+    step = progress.update({
+        "type": "function_call_output", "call_id": "a", "output": '{"result":[{},{}]}'
+    })
+    assert step.text == "找到 2 款符合条件的商品"

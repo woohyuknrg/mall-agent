@@ -152,6 +152,7 @@ out/
 # Local tooling
 .DS_Store
 agent-service/data/
+mall-service/data/
 .clawhub/
 .impeccable/review/
 .impeccable/mocks/

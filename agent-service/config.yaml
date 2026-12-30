@@ -4,8 +4,11 @@ app:
   port: 8001
 
 mall:
+  transport: http # http 或 mcp
+  mcp_url: http://127.0.0.1:8003/mcp
   base_url: http://127.0.0.1:8002
   timeout_seconds: 5
+  draft_ttl_seconds: 900
 
 model:
   name: deepseek-flash

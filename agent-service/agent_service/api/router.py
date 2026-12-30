@@ -5,6 +5,7 @@ from collections.abc import AsyncIterator
 from contextlib import aclosing
 from typing import Annotated
 
+import httpx
 from fastapi import APIRouter, Header, HTTPException, Path, Response
 from fastapi.responses import StreamingResponse
 
@@ -13,6 +14,8 @@ from agent_service.models.chat import (
     CONVERSATION_ID_PATTERN,
     ChatRequest,
     ChatResponse,
+    ConfirmedOrder,
+    ConfirmOrder,
     ConversationListResponse,
     ConversationResponse,
     ConversationSummary,
@@ -56,6 +59,7 @@ def health_check() -> dict[str, str | bool]:
         "model": settings.openai_model,
         "base_url": settings.openai_base_url,
         "wire_api": settings.wire_api,
+        "mall_transport": settings.mall.transport,
         "configured": bool(settings.openai_api_key),
         "session_store": "sqlite",
     }
@@ -91,7 +95,9 @@ async def _stream_reply(
     # Flush headers through the proxy before the first model or tool event.
     yield ": connected\n\n"
     try:
-        async with aclosing(stream_agent(message, conversation_id, settings=settings)) as stream:
+        async with aclosing(
+            stream_agent(message, conversation_id, user_id=user_id, settings=settings)
+        ) as stream:
             async for item in stream:
                 if isinstance(item, ToolStep):
                     yield _sse("step", item.model_dump())
@@ -160,6 +166,7 @@ async def chat(
         result = await run_agent(
             request.message,
             conversation_id,
+            user_id=user_id,
             settings=settings,
         )
         return _record_reply(settings, conversation_id, user_id, request.message, result)
@@ -256,3 +263,37 @@ def delete_conversation(conversation_id: ConversationId, user_id: UserId) -> Res
     if not deleted:
         raise HTTPException(status_code=404, detail="会话不存在")
     return Response(status_code=204)
+
+
+@api_router.post("/orders/confirm", tags=["orders"])
+async def confirm_order(request: ConfirmOrder, user_id: UserId) -> ConfirmedOrder:
+    settings = get_settings()
+    if not request.confirmed:
+        raise HTTPException(400, "请先确认订单")
+    owner = conversation_repository.get_owner(settings.session_db_path, request.conversation_id)
+    if owner != user_id:
+        raise HTTPException(404, "会话不存在")
+    try:
+        async with httpx.AsyncClient(
+            base_url=settings.mall_service_url,
+            timeout=settings.mall.timeout_seconds,
+            headers={"X-User-Id": user_id},
+        ) as client:
+            created = await client.post(
+                "/api/v1/orders",
+                json=request.model_dump(),
+                headers={"Idempotency-Key": request.draft_id},
+            )
+            if created.status_code in {400, 404, 409, 410}:
+                raise HTTPException(created.status_code, created.json()["detail"])
+            created.raise_for_status()
+            order_id = uuid.UUID(hex=created.json()["order_id"]).hex
+            detail = await client.get(f"/api/v1/orders/{order_id}")
+            detail.raise_for_status()
+            order = ConfirmedOrder.model_validate(detail.json())
+            if order.order_id != order_id or order.draft_id != request.draft_id:
+                raise ValueError("Order mismatch")
+            return order
+    except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        logger.warning("Could not verify order for draft %s", request.draft_id, exc_info=True)
+        raise HTTPException(502, "订单结果暂未核实，请重试同一张确认卡或查看我的订单") from exc

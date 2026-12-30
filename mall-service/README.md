@@ -19,3 +19,15 @@ python -m uvicorn mall_service.main:app --reload --port 8002 --app-dir mall-serv
 - `GET /api/v1/products/{sku}`
 
 当前内置 4 个虚构笔记本 SKU，返回价格、库存、卖点、适用场景与重量，全部为教学用确定性 Mock 数据。
+
+## 模拟订单
+
+订单接口都需要 `X-User-Id` 匿名用户标识，仅供本地演示。首次调用自动创建 SQLite 表，默认文件为 `data/orders.sqlite3`，可用 `MALL_ORDER_DB_PATH` 覆盖。
+
+- `POST /api/v1/order-drafts` 按用户、会话、SKU 和数量保存带有效期的草稿。新草稿替换本会话中未确认的旧草稿，此时没有正式订单。
+- `POST /api/v1/orders` 由 agent-service 传入 `conversation_id`、`draft_id` 和 `confirmed: true`，请求头 `Idempotency-Key` 使用草稿 ID。商城在事务内校验归属、状态、有效期、价格与库存，再生成独立的 `order_id`。已确认草稿重复提交只返回原订单 ID。
+- `GET /api/v1/orders/{order_id}` 按用户与订单号查询详情。
+- `GET /api/v1/orders` 返回当前用户的订单，新订单排在前面。
+- `POST /api/v1/orders/{order_id}/pay` 将本人的待支付订单从 `pending` 更新为 `paid`。重复请求返回已支付订单。模拟支付不涉及资金、库存变更或发货。
+
+MCP 已拆分为[独立转发服务](../mcp-server/README.md)。商城仅提供 HTTP 业务接口。

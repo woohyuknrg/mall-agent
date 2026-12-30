@@ -10,6 +10,7 @@ class Settings(BaseSettings):
     app_name: str = "mall-service"
     host: str = "127.0.0.1"
     port: int = 8002
+    order_db_path: Path = SERVICE_DIR / "data" / "orders.sqlite3"
 
     model_config = SettingsConfigDict(
         env_file=SERVICE_DIR / ".env",

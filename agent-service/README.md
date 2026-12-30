@@ -1,6 +1,6 @@
 # Agent Service
 
-电商 Agent 本体，使用 OpenAI Agents SDK 负责对话编排和工具调用，并通过 HTTP 与 `mall-service` 交互。
+电商 Agent 本体，使用 OpenAI Agents SDK 负责对话编排和工具调用，并通过 MCP 或 HTTP 与 `mall-service` 交互。
 
 ## 启动
 
@@ -27,10 +27,14 @@ cp .env.example .env
 | `model.base_url` | OpenAI 兼容接口地址 | `https://api.deepseek.com/v1` |
 | `model.wire_api` | API 协议：`responses` 或 `chat_completions` | `responses` |
 | `model.api_key_env` | 保存密钥的环境变量名 | `OPENAI_API_KEY` |
+| `mall.transport` | 导购工具使用 `mcp` 或 `http`，省略时兼容原 HTTP 配置 | `mcp`（项目配置） |
+| `mall.mcp_url` | Streamable HTTP 端点，指向独立 MCP Server | `http://127.0.0.1:8003/mcp` |
 | `mall.base_url` | 模拟商城地址 | `http://127.0.0.1:8002` |
 | `runtime.max_turns` | 单次 Agent Run 最大轮次 | `8` |
 | `runtime.session_db_path` | 多轮会话 SQLite 路径 | `data/conversations.sqlite3` |
 | `runtime.tracing_enabled` | 是否向平台上报 Agents trace | `false` |
+
+`mcp` 模式下，每轮请求单独连接商城。Agents SDK 自动发现并筛选搜索、详情和库存工具。草稿工具通过同一 MCP 连接调用，服务端注入当前用户、会话和有效期。订单确认和回查继续使用 `mall.base_url`，独立 MCP Server 应将请求转发到同一商城。环境变量 `AGENT_MALL_MCP_URL` 可覆盖 MCP 地址。修改 YAML 后需要重启服务。
 
 在 `.env` 中填写 `OPENAI_API_KEY`。未配置 Key 时服务仍会启动，`/api/v1/health` 会返回 `configured: false`，真实对话接口返回 `503`。如需切换配置，可设置 `AGENT_CONFIG_FILE=/path/to/config.yaml`。
 
@@ -57,7 +61,9 @@ model:
 
 除健康检查外，会话与聊天接口都要求 `X-User-Id`。会话标题和摘要保存在 `chat_conversation_meta` 表，消息内容由 Agents SDK 保存在 `agent_messages` 表；列表、读取、续聊、重命名和删除均在服务端验证用户所有权，跨用户访问统一返回 `404`。
 
-Agent 可调用 `search_products`、`get_product_detail` 和 `get_product_inventory` 三个商城工具。
+Agent 可调用 `search_products`、`get_product_detail`、`get_product_inventory` 和 `prepare_order`。最后一个工具用 SDK 运行上下文里的用户和会话信息向模拟商城申请草稿，随 SSE 的 `step.order_preview` 返回。前端在收到 `done` 后展示确认卡，用户点击确认才向商城提交订单。
+
+确认入口为 `POST /api/v1/orders/confirm`，要求 `X-User-Id`、`conversation_id`、`draft_id` 和 `confirmed: true`。若回查失败，可重试同一确认卡或打开订单页检查结果。
 
 ### 流式回复
 

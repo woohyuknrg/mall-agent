@@ -15,12 +15,13 @@ make install
 make dev
 ```
 
-脚本按 `mall-service → agent-service → web` 的顺序启动服务，并持续显示三个进程的日志。按 `Ctrl+C` 会关闭本次启动的全部进程。
+脚本按 `mall-service → mcp-server → agent-service → web` 的顺序启动服务，并持续显示四个进程的日志。按 `Ctrl+C` 会关闭本次启动的全部进程。
 
 ## 分服务排查
 
 ```bash
 curl http://127.0.0.1:8002/api/v1/health
+curl http://127.0.0.1:8003/health
 curl http://127.0.0.1:8001/api/v1/health
 curl http://127.0.0.1:3000/status
 curl http://127.0.0.1:3000/api/agent/health
@@ -33,7 +34,7 @@ curl http://127.0.0.1:3000/api/agent/health
 3. 按需编辑 `agent-service/config.yaml` 中的 `model.name`、`model.base_url`、`api_key_env` 与 `runtime.max_turns`。
 4. 重启服务后打开 <http://127.0.0.1:3000/chat>。
 
-未配置 Key 时 `/chat` 会明确显示“待配置 Key”，三个服务仍可启动并通过基础健康检查。
+未配置 Key 时 `/chat` 会明确显示“待配置 Key”，四个服务仍可启动并通过基础健康检查。
 
 `/status` 页面显示三种结果：
 
@@ -47,4 +48,4 @@ curl http://127.0.0.1:3000/api/agent/health
 make check
 ```
 
-该命令适合新环境接入和 CI 前的本地快速验证。它验证三个进程启动、两个健康接口、状态页服务端探测、“启动成功”页面、`/chat` 页面以及 Next.js 到 `agent-service` 的代理链路，而不是只检查端口是否被占用。
+该命令适合新环境接入和 CI 前的本地快速验证。它验证四个进程启动、三个健康接口与 MCP 工具转发、状态页服务端探测、“启动成功”页面、`/chat` 页面以及 Next.js 到 `agent-service` 的代理链路，而不是只检查端口是否被占用。

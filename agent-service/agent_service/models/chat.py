@@ -1,6 +1,6 @@
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
 
 CONVERSATION_ID_PATTERN = r"^[A-Za-z0-9_-]{8,64}$"
 
@@ -30,11 +30,39 @@ class ChatResponse(BaseModel):
     model: str
 
 
+class OrderPreview(BaseModel):
+    expires_at: int
+    draft_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+    sku: str
+    name: str
+    quantity: int = Field(ge=1)
+    price: int = Field(ge=0)
+
+
+class ConfirmOrder(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    conversation_id: str = Field(pattern=CONVERSATION_ID_PATTERN)
+    draft_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+    confirmed: StrictBool
+
+
+class ConfirmedOrder(BaseModel):
+    order_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+    draft_id: str
+    name: str
+    sku: str
+    price: int
+    quantity: int
+    total: int
+    status: Literal["pending", "paid"]
+
+
 class ToolStep(BaseModel):
     id: int
     tool: str
     status: Literal["running", "completed", "failed"]
     text: str
+    order_preview: OrderPreview | None = None
 
 
 class ConversationMessage(BaseModel):

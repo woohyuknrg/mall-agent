@@ -33,7 +33,12 @@ class AppConfig(BaseModel):
 class MallServiceConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    transport: Literal["http", "mcp"] = "http"
     base_url: str = "http://127.0.0.1:8002"
+    mcp_url: str = "http://127.0.0.1:8003/mcp"
+    _normalize_mcp_url = field_validator("mcp_url")(_validate_http_url)
+
+    draft_ttl_seconds: int = Field(default=900, ge=1, le=86400)
     timeout_seconds: float = Field(default=5.0, gt=0, le=60)
 
     _normalize_base_url = field_validator("base_url")(_validate_http_url)
@@ -166,6 +171,7 @@ def load_settings(
     env_overrides: list[tuple[dict[str, Any], str, str | None]] = [
         (app_data, "host", _env_value("AGENT_HOST", env, dotenv)),
         (app_data, "port", _env_value("AGENT_PORT", env, dotenv)),
+        (mall_data, "mcp_url", _env_value("AGENT_MALL_MCP_URL", env, dotenv)),
         (mall_data, "base_url", _env_value("AGENT_MALL_SERVICE_URL", env, dotenv)),
         (model_data, "name", _env_value("AGENT_OPENAI_MODEL", env, dotenv)),
         (model_data, "base_url", _env_value("AGENT_OPENAI_BASE_URL", env, dotenv)),
