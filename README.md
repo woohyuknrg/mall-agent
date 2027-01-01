@@ -148,7 +148,7 @@ npm run dev
 
 ## Agent 接口
 
-`POST /api/v1/chat` 会把用户消息交给 OpenAI Agent。首次请求不传 `conversation_id`，服务会生成并返回；后续请求携带同一个 ID，Agents SDK 的 `SQLiteSession` 会恢复历史上下文。Agent 可以调用商城服务查询商品详情和库存。
+`POST /api/v1/chat` 每轮先判定商品类目，从商城召回该类目属性，再结合上一版快照和本轮消息提取采购 SPEC 并保存为数据库快照，最后把 SPEC 作为约束交给 OpenAI Agent 检索、排序和推荐；类目未确定或提取失败时不会继续调用商品工具。首次请求不传 `conversation_id`，服务会生成并返回；后续请求携带同一个 ID，Agents SDK 的 `SQLiteSession` 会恢复历史上下文。`/chat` 右侧面板会以中文展示预算、使用场景、类目属性及采集值、品牌偏好、硬约束和软偏好。
 
 ```bash
 curl -X POST http://127.0.0.1:8001/api/v1/chat \

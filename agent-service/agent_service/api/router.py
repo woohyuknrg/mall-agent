@@ -22,7 +22,9 @@ from agent_service.models.chat import (
     RenameConversationRequest,
     ToolStep,
 )
-from agent_service.repositories import conversation_repository
+from agent_service.models.spec import ProcurementSpec
+from agent_service.repositories import conversation_repository, spec_repository
+from agent_service.services import spec_service
 from agent_service.services.agent_runtime import (
     AgentRunResult,
     load_conversation_messages,
@@ -32,6 +34,7 @@ from agent_service.services.agent_runtime import (
 
 logger = logging.getLogger(__name__)
 MODEL_ERROR = "模型服务暂时不可用，请检查 config.yaml 中的模型、base_url、wire_api 与 API Key"
+SPEC_ERROR = "未能提取并保存采购 SPEC，本轮已停止商品推荐，请检查需求描述或模型服务后重试"
 api_router = APIRouter()
 ConversationId = Annotated[
     str,
@@ -66,7 +69,12 @@ def health_check() -> dict[str, str | bool]:
 
 
 def _record_reply(
-    settings: Settings, conversation_id: str, user_id: str, message: str, result: AgentRunResult
+    settings: Settings,
+    conversation_id: str,
+    user_id: str,
+    message: str,
+    result: AgentRunResult,
+    spec: ProcurementSpec,
 ) -> ChatResponse:
     title = conversation_repository.record_turn(
         settings.session_db_path,
@@ -81,6 +89,7 @@ def _record_reply(
         output=result.output,
         tools_used=result.tools_used,
         model=settings.openai_model,
+        spec=spec,
     )
 
 
@@ -94,9 +103,41 @@ async def _stream_reply(
     parts: list[str] = []
     # Flush headers through the proxy before the first model or tool event.
     yield ": connected\n\n"
+    yield _sse("phase", {"phase": "extracting_spec"})
+    try:
+        spec = await spec_service.update_specification(
+            conversation_id=conversation_id,
+            user_id=user_id,
+            message=message,
+            settings=settings,
+        )
+    except spec_service.SpecExtractionError as exc:
+        logger.warning("SPEC extraction rejected for conversation %s: %s", conversation_id, exc)
+        yield _sse("error", {"detail": str(exc)})
+        return
+    except spec_repository.SpecVersionConflictError as exc:
+        yield _sse("error", {"detail": str(exc)})
+        return
+    except conversation_repository.ConversationAccessError:
+        yield _sse("error", {"detail": "会话不存在"})
+        return
+    except Exception:
+        logger.exception("SPEC extraction failed for conversation %s", conversation_id)
+        yield _sse("error", {"detail": SPEC_ERROR})
+        return
+
+    # The snapshot is committed before any recommendation or tool work begins.
+    yield _sse("spec", spec.model_dump(mode="json"))
+    yield _sse("phase", {"phase": "generating"})
     try:
         async with aclosing(
-            stream_agent(message, conversation_id, user_id=user_id, settings=settings)
+            stream_agent(
+                message,
+                conversation_id,
+                user_id=user_id,
+                settings=settings,
+                spec=spec,
+            )
         ) as stream:
             async for item in stream:
                 if isinstance(item, ToolStep):
@@ -107,7 +148,7 @@ async def _stream_reply(
                     yield _sse("delta", {"text": item})
                     continue
 
-                reply = _record_reply(settings, conversation_id, user_id, message, item)
+                reply = _record_reply(settings, conversation_id, user_id, message, item, spec)
                 # Tool turns may emit preliminary text outside the final answer.
                 exclude = {"output"} if "".join(parts) == reply.output else set()
                 yield _sse("done", reply.model_dump(exclude=exclude))
@@ -163,15 +204,26 @@ async def chat(
                 headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},
             )
 
+        spec = await spec_service.update_specification(
+            conversation_id=conversation_id,
+            user_id=user_id,
+            message=request.message,
+            settings=settings,
+        )
         result = await run_agent(
             request.message,
             conversation_id,
             user_id=user_id,
             settings=settings,
+            spec=spec,
         )
-        return _record_reply(settings, conversation_id, user_id, request.message, result)
+        return _record_reply(settings, conversation_id, user_id, request.message, result, spec)
     except conversation_repository.ConversationAccessError:
         raise HTTPException(status_code=404, detail="会话不存在") from None
+    except spec_service.SpecExtractionError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    except spec_repository.SpecVersionConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except Exception as exc:
         logger.exception("Agent run failed for conversation %s", conversation_id)
         raise HTTPException(status_code=502, detail=MODEL_ERROR) from exc
@@ -215,6 +267,11 @@ async def get_conversation(
             conversation_id,
             settings=settings,
         )
+        spec = spec_repository.get_latest_spec(
+            settings.session_db_path,
+            conversation_id,
+            user_id,
+        )
     except Exception as exc:
         logger.exception("Failed to load conversation %s", conversation_id)
         raise HTTPException(status_code=500, detail="读取会话历史失败") from exc
@@ -223,6 +280,7 @@ async def get_conversation(
         conversation_id=conversation_id,
         title=conversation.title,
         messages=messages,
+        spec=spec,
     )
 
 

@@ -1,7 +1,8 @@
 from fastapi import APIRouter, HTTPException
 
+from mall_service.models.category import CategoryAttributesResponse, CategorySummary
 from mall_service.models.product import Product
-from mall_service.repositories import product_repository
+from mall_service.repositories import category_repository, product_repository
 
 api_router = APIRouter()
 
@@ -15,15 +16,40 @@ def health_check() -> dict[str, str | int]:
     }
 
 
+@api_router.get("/categories", response_model=list[CategorySummary], tags=["categories"])
+def list_categories() -> list[CategorySummary]:
+    return category_repository.list_categories()
+
+
+@api_router.get(
+    "/categories/{category_id}/attributes",
+    response_model=CategoryAttributesResponse,
+    tags=["categories"],
+)
+def get_category_attributes(category_id: str) -> CategoryAttributesResponse:
+    attributes = category_repository.get_attributes(category_id)
+    if attributes is None:
+        raise HTTPException(status_code=404, detail="类目不存在")
+    return attributes
+
+
 @api_router.get("/products", response_model=list[Product], tags=["products"])
 def list_products(
     max_price: int | None = None,
     min_price: int | None = None,
     keyword: str = "",
     use_case: str = "",
+    brand: str = "",
+    category: str = "",
+    color: str = "",
+    memory_size: str = "",
     in_stock_only: bool = False,
 ) -> list[Product]:
     products = product_repository.list_all()
+    if category.strip():
+        resolved = category_repository.resolve_category(category)
+        normalized_category = resolved.id if resolved else category.strip().lower()
+        products = [product for product in products if product.category == normalized_category]
     if max_price is not None:
         products = [product for product in products if product.price <= max_price]
     if min_price is not None:
@@ -45,6 +71,19 @@ def list_products(
             for product in products
             if normalized_use_case
             in " ".join([*product.use_cases, product.summary]).lower()
+        ]
+    if brand.strip():
+        normalized_brand = brand.strip().lower()
+        products = [
+            product for product in products if normalized_brand in product.brand.lower()
+        ]
+    if color.strip():
+        normalized_color = color.strip().lower()
+        products = [product for product in products if product.color.lower() == normalized_color]
+    if memory_size.strip():
+        normalized_size = memory_size.strip().lower()
+        products = [
+            product for product in products if product.memory_size.lower() == normalized_size
         ]
     if in_stock_only:
         products = [product for product in products if product.stock > 0]

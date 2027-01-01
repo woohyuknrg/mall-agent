@@ -15,10 +15,14 @@ python -m uvicorn mall_service.main:app --reload --port 8002 --app-dir mall-serv
 当前示例接口：
 
 - `GET /api/v1/health`
-- `GET /api/v1/products?max_price=10000&min_price=6000&keyword=Studio&use_case=游戏&in_stock_only=true`
+- `GET /api/v1/categories`
+- `GET /api/v1/categories/{category_id}/attributes`
+- `GET /api/v1/products?max_price=10000&min_price=6000&keyword=Studio&use_case=游戏&brand=联想&category=laptop&color=深空灰&memory_size=32GB&in_stock_only=true`
 - `GET /api/v1/products/{sku}`
 
-当前内置 4 个虚构笔记本 SKU，返回价格、库存、卖点、适用场景与重量，全部为教学用确定性 Mock 数据。
+当前支持 `phone`（手机）和 `laptop`（电脑）两个类目。类目属性接口返回 `attributes` key 列表以及 `definitions`，其中包含名称、类型、可选值和是否必填。例如手机返回 `color`、`memory_size`、`network`，电脑返回 `color`、`memory_size`、`screen_size`。
+
+当前内置 4 个笔记本和 5 个手机 SKU，返回价格、库存、卖点、适用场景、品牌、颜色、容量、内存、显卡、屏幕、重量与续航，全部为教学用确定性 Mock 数据。品牌包含联想、华为、华硕、小米、苹果，可匹配导购中的品牌偏好；手机包含土豪金、银色、黑色、蓝色以及不同存储容量变体。
 
 ## 模拟订单
 

@@ -256,6 +256,11 @@ def delete_conversation(db_path: Path, conversation_id: str, user_id: str) -> bo
                 "DELETE FROM agent_sessions WHERE session_id = ?",
                 (conversation_id,),
             )
+        if _table_exists(connection, "procurement_spec_snapshots"):
+            connection.execute(
+                "DELETE FROM procurement_spec_snapshots WHERE conversation_id = ? AND user_id = ?",
+                (conversation_id, user_id),
+            )
         connection.execute(
             f"DELETE FROM {META_TABLE} WHERE conversation_id = ? AND user_id = ?",
             (conversation_id, user_id),

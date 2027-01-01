@@ -1,4 +1,5 @@
 import type { OrderPreview } from "./orders";
+import { isProcurementSpec, type ProcurementSpec } from "./procurement-spec";
 
 export interface ToolStep {
   order_preview?: OrderPreview | null;
@@ -22,11 +23,19 @@ interface ChatReply {
   output: string;
   tools_used: string[];
   steps: ToolStep[];
+  spec: ProcurementSpec | null;
 }
+
+export type ReplyPhase = "extracting_spec" | "generating";
 
 export async function readChatStream(
   response: Response,
-  onUpdate: (text: string, steps: ToolStep[]) => void,
+  onUpdate: (
+    text: string,
+    steps: ToolStep[],
+    spec: ProcurementSpec | null,
+    phase: ReplyPhase,
+  ) => void,
 ): Promise<ChatReply> {
   if (!response.body || !response.headers.get("content-type")?.startsWith("text/event-stream")) {
     throw new Error("未收到导购回复流，请检查服务版本");
@@ -36,8 +45,10 @@ export async function readChatStream(
   let buffer = "";
   let output = "";
   let steps: ToolStep[] = [];
+  let spec: ProcurementSpec | null = null;
+  let phase: ReplyPhase = "extracting_spec";
   try {
-    onUpdate(output, steps);
+    onUpdate(output, steps, spec, phase);
     while (true) {
       const { value, done } = await reader.read();
       if (done) throw new Error("回复传输中断，请重新发送");
@@ -55,15 +66,23 @@ export async function readChatStream(
         if (event === "error") {
           throw new Error(payload.detail || "生成回复失败，请重试");
         }
+        if (event === "phase" && (payload.phase === "extracting_spec" || payload.phase === "generating")) {
+          phase = payload.phase;
+          onUpdate(output, steps, spec, phase);
+        }
+        if (event === "spec" && isProcurementSpec(payload)) {
+          spec = payload;
+          onUpdate(output, steps, spec, phase);
+        }
         if (event === "step" && isToolStep(payload)) {
           steps = steps.some((step) => step.id === payload.id)
             ? steps.map((step) => step.id === payload.id ? payload : step)
             : [...steps, payload];
-          onUpdate(output, steps);
+          onUpdate(output, steps, spec, phase);
         }
         if (event === "delta" && typeof payload.text === "string") {
           output += payload.text;
-          onUpdate(output, steps);
+          onUpdate(output, steps, spec, phase);
         }
         if (event === "done") {
           const finalOutput = payload.output ?? output;
@@ -80,6 +99,7 @@ export async function readChatStream(
             title: payload.title,
             output: finalOutput,
             steps,
+            spec: isProcurementSpec(payload.spec) ? payload.spec : spec,
             tools_used: Array.isArray(payload.tools_used)
               ? payload.tools_used.filter((tool: unknown) => typeof tool === "string")
               : [],

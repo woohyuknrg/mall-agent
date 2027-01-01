@@ -1,14 +1,18 @@
 import asyncio
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
+import httpx
 from agents import OpenAIChatCompletionsModel, OpenAIResponsesModel
 from agents.memory import SQLiteSession
 from openai.types.responses import ResponseTextDeltaEvent
 
 from agent_service.core.config import load_settings
+from agent_service.models.spec import BudgetPatch, SpecTurnPatch
 from agent_service.services import agent_runtime
+from agent_service.services.spec_service import apply_spec_patch
 from agent_service.services.tool_progress import ToolProgress
 
 
@@ -216,11 +220,11 @@ def test_mcp_is_scoped_to_user_and_draft_arguments_are_server_controlled(tmp_pat
     settings = runtime_settings(tmp_path)
     mall = settings.mall.model_copy(update={"transport": "mcp", "draft_ttl_seconds": 120})
     agent = agent_runtime.build_agent(settings.model_copy(update={"mall": mall}), user_id="user-001")
-    assert [tool.name for tool in agent.tools] == ["prepare_order"]
+    assert [tool.name for tool in agent.tools] == ["search_products", "prepare_order"]
     server, = agent.mcp_servers
     assert server.params["headers"] == {"X-User-Id": "user-001"}
     assert server.params["url"] == mall.mcp_url
-    draft = agent.tools[0]
+    draft = next(tool for tool in agent.tools if tool.name == "prepare_order")
     assert set(draft.params_json_schema["properties"]) == {"sku", "quantity"}
     result = SimpleNamespace(is_error=False, structured_content={
         "draft_id": "a" * 32, "expires_at": 123456, "sku": "NB-B26",
@@ -246,3 +250,74 @@ def test_mcp_search_progress_accepts_structured_result():
         "type": "function_call_output", "call_id": "a", "output": '{"result":[{},{}]}'
     })
     assert step.text == "找到 2 款符合条件的商品"
+
+
+def test_agent_prompt_and_search_tool_consume_saved_spec(tmp_path, monkeypatch):
+    from agents.tool_context import ToolContext
+
+    settings = runtime_settings(tmp_path)
+    spec = apply_spec_patch(
+        None,
+        SpecTurnPatch(
+            category="laptop",
+            budget=BudgetPatch(kind="around", reference=100),
+        ),
+        conversation_id="conv-spec-0001",
+        message="预算 100 左右",
+    )
+    agent = agent_runtime.build_agent(settings, spec=spec)
+    assert "版本 v1" in agent.instructions
+    assert '"kind": "around"' in agent.instructions
+    assert '"max": 105.0' in agent.instructions
+    search = next(tool for tool in agent.tools if tool.name == "search_products")
+    assert set(search.params_json_schema["properties"]) == {"keyword", "use_case"}
+
+    seen = []
+    products = [
+        {"sku": "LOW", "price": 79, "brand": "甲", "use_cases": [], "summary": ""},
+        {"sku": "IN", "price": 80, "brand": "甲", "use_cases": [], "summary": ""},
+        {"sku": "HIGH", "price": 105, "brand": "甲", "use_cases": [], "summary": ""},
+        {"sku": "OUT", "price": 106, "brand": "甲", "use_cases": [], "summary": ""},
+    ]
+
+    def handler(request: httpx.Request):
+        seen.append(request)
+        return httpx.Response(200, json=products)
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **kwargs: real_client(transport=httpx.MockTransport(handler), **kwargs),
+    )
+    ctx = ToolContext(
+        context=agent_runtime.ShoppingContext(
+            "user-001", "conv-spec-0001", settings.mall, None, spec
+        ),
+        tool_name="search_products",
+        tool_call_id="call_search",
+        tool_arguments="{}",
+    )
+    output = json.loads(asyncio.run(search.on_invoke_tool(ctx, "{}")))
+
+    assert seen[0].url.params["min_price"] == "80"
+    assert seen[0].url.params["max_price"] == "105"
+    assert seen[0].url.params["category"] == "laptop"
+    assert {item["sku"] for item in output} == {"IN", "HIGH"}
+
+    missing_category = apply_spec_patch(
+        None,
+        SpecTurnPatch(),
+        conversation_id="conv-spec-0002",
+        message="推荐点什么",
+    )
+    missing_ctx = ToolContext(
+        context=agent_runtime.ShoppingContext(
+            "user-001", "conv-spec-0002", settings.mall, None, missing_category
+        ),
+        tool_name="search_products",
+        tool_call_id="call_search_missing",
+        tool_arguments="{}",
+    )
+    assert asyncio.run(search.on_invoke_tool(missing_ctx, "{}")) == "[]"
+    assert len(seen) == 1

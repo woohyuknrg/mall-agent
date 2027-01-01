@@ -28,6 +28,9 @@ Web :3000 → agent-service :8001
 - 从 `config.yaml` 读取模型名、`base_url`、商城地址、最大轮次与 SQLite 会话路径。
 - `GET /api/v1/health` 返回进程、SDK、模型、`base_url` 和 Key 配置状态。
 - `POST /api/v1/chat` 执行 Agent Run，并通过 `SQLiteSession` 延续同一 `conversation_id` 的多轮上下文。
+- 每轮回复前先通过商城类目接口和类目判定 Agent 确定 `phone` / `laptop` 等规范化类目，再按类目召回属性定义（如手机的 `color`、`memory_size`、`network`），最后由 SPEC 提取 Agent 采集并校验属性值。
+- SPEC 提取步骤合并“上一版快照 + 本轮消息 + 类目属性定义”，确定性计算预算区间（如“100 左右”得到 `[80, 105]`），保留所有召回属性并填入已采集值，写入 `procurement_spec_snapshots` 后才启动主 Agent 和商城工具。
+- 当前 SPEC 同时注入主 Agent 指令与工具上下文；`search_products` 强制应用类目、预算、品牌、采集属性和硬约束，并按场景与软偏好排序。
 - `GET /api/v1/conversations/{conversation_id}` 返回持久化的用户/助手消息。
 - `GET /api/v1/conversations`、`PATCH`、`DELETE` 按 `X-User-Id` 隔离并管理会话元数据与消息。
 - 商品搜索、详情与库存查询通过配置选定的商城工具完成。
@@ -43,12 +46,12 @@ Web :3000 → agent-service :8001
 ## 关键数据流
 
 1. 用户在 `/chat` 输入消息，Next.js Route Handler 将其转发给 `agent-service`。
-2. `agent-service` 使用请求中的 `conversation_id` 打开 `SQLiteSession`；首轮则由服务生成 ID。
-3. Agent 根据任务选择 `search_products`、`get_product_detail` 或 `get_product_inventory` 工具。
-4. 工具按 `mall.transport` 使用 MCP 或 HTTP 调用 `mall-service`。
-5. `Runner.run_streamed` 产生工具事件与文本增量。FastAPI 按调用 ID 配对工具请求和结果，通过 SSE 的 `step` 事件发送执行状态和商城结果摘要，通过 `delta` 发送回复片段。Next.js 透传响应流，浏览器逐段更新同一条消息。
-6. Agents SDK 保存消息，服务端更新会话摘要后发送 `done`。浏览器保存 `conversation_id` 与完整界面消息，用户继续提问时携带相同 ID。
-7. 历史列表按匿名用户 ID 查询；重命名更新 SQLite 元数据，删除同时清理元数据与 Agents SDK 消息。
+2. `agent-service` 读取该会话最新 SPEC 快照，先从商城类目接口确定类目并召回类目属性定义，再调用 SPEC 提取 Agent 生成本轮增量补丁；服务端完成属性枚举校验、版本递增和“左右”价格区间计算，并把不可变快照提交到 SQLite。类目未确定时搜索工具不会返回跨类目商品；提取或保存失败时本轮停止，不进入推荐或工具调用。
+3. 保存成功后，SSE 发送 `spec` 快照，右侧面板以预算、使用场景、品牌偏好、硬约束和软偏好展示。主 Agent 使用当前快照作为指令与工具上下文，通过 `search_products` 强制过滤和排序候选，再按需读取详情与库存。
+4. 工具按 `mall.transport` 使用 MCP 或 HTTP 调用 `mall-service`；MCP 模式下搜索仍由本地 SPEC 包装器控制，避免模型生成参数放宽已确认约束。
+5. `Runner.run_streamed` 产生工具事件与文本增量。FastAPI 通过 SSE 的 `step`、`delta` 事件发送执行状态和回复片段；Next.js 透传响应流，浏览器逐段更新同一条消息。
+6. Agents SDK 保存消息，服务端更新会话摘要后发送携带当前 SPEC 的 `done`。浏览器保存 `conversation_id`、完整界面消息与 SPEC 展示状态，用户继续提问时携带相同 ID。
+7. 历史列表按匿名用户 ID 查询；切换会话读取该会话最新 SPEC。重命名更新 SQLite 元数据，删除同时清理元数据、Agents SDK 消息与 SPEC 快照。
 8. `/status` 独立探测各服务，不依赖 Agent Run 是否发生。
 
 ## 配置
@@ -71,7 +74,7 @@ Web :3000 → agent-service :8001
 
 - 教学 Demo 的前端静态场景与真实 Agent Runtime 是两个层次：演示数据继续明确标注为 Mock，服务状态则反映本地进程的真实结果。
 - Tool 调用使用独立业务服务，避免把商城数据访问、模型编排和页面渲染揉成一个进程。
-- 多轮上下文由 Agents SDK 的 `SQLiteSession` 持久化，默认数据库位于 `agent-service/data/`，不提交到版本库。
+- 多轮上下文由 Agents SDK 的 `SQLiteSession` 持久化；每轮采购 SPEC 以版本化快照保存在同一 SQLite 的 `procurement_spec_snapshots` 表，默认数据库位于 `agent-service/data/`，不提交到版本库。
 - 本机匿名用户 ID 提供数据隔离边界，但不替代生产环境的身份认证与授权。
 - 自检只声明被实际请求验证的结果，不根据配置文件推断服务在线。
 

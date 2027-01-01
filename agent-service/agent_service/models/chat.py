@@ -2,6 +2,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
 
+from agent_service.models.spec import ProcurementSpec
+
 CONVERSATION_ID_PATTERN = r"^[A-Za-z0-9_-]{8,64}$"
 
 
@@ -28,6 +30,7 @@ class ChatResponse(BaseModel):
     output: str
     tools_used: list[str] = Field(default_factory=list)
     model: str
+    spec: ProcurementSpec
 
 
 class OrderPreview(BaseModel):
@@ -75,6 +78,7 @@ class ConversationResponse(BaseModel):
     conversation_id: str
     title: str
     messages: list[ConversationMessage]
+    spec: ProcurementSpec | None = None
 
 
 class ConversationSummary(BaseModel):

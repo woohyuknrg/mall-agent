@@ -30,13 +30,23 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { OrderCard } from "@/components/chat/order-card";
+import { ProcurementSpecPanel } from "@/components/chat/procurement-spec-panel";
 import { USER_STORAGE_KEY, useOrders } from "@/lib/orders";
 import {
   ConversationHistoryPanel,
   type ConversationSummary,
 } from "@/components/chat/conversation-history";
 import { ReplyProgress } from "@/components/chat/reply-progress";
-import { isToolStep, readChatStream, type ToolStep } from "@/lib/chat-stream";
+import {
+  isToolStep,
+  readChatStream,
+  type ReplyPhase,
+  type ToolStep,
+} from "@/lib/chat-stream";
+import {
+  isProcurementSpec,
+  type ProcurementSpec,
+} from "@/lib/procurement-spec";
 import { cn } from "@/lib/utils";
 
 const STORAGE_KEY = "mall-agent.chat.v1";
@@ -71,11 +81,13 @@ interface ConversationDetailResponse {
   conversation_id: string;
   title: string;
   messages: Array<Omit<UiMessage, "id">>;
+  spec?: ProcurementSpec | null;
 }
 
 interface StoredChat {
   conversationId: string | null;
   messages: UiMessage[];
+  spec?: ProcurementSpec | null;
 }
 
 const suggestions = [
@@ -87,7 +99,7 @@ const suggestions = [
 
 const mockTools = [
   { name: "prepare_order", detail: "核对商品与数量，生成下单确认卡" },
-  { name: "search_products", detail: "按预算、用途与关键词筛选 Mock 商品" },
+  { name: "search_products", detail: "按已保存 SPEC 过滤并排序 Mock 商品" },
   { name: "get_product_detail", detail: "读取商品卖点、重量与完整参数" },
   { name: "get_product_inventory", detail: "核对指定 SKU 的当前模拟库存" },
 ];
@@ -192,11 +204,12 @@ function AssistantAvatar() {
   );
 }
 
-function MessageItem({ message, streaming, active, store }: {
+function MessageItem({ message, streaming, active, store, phase }: {
   message: UiMessage;
   streaming: boolean;
   active: boolean;
   store: ReturnType<typeof useOrders>;
+  phase?: ReplyPhase | null;
 }) {
   if (message.role === "user") {
     return (
@@ -217,7 +230,12 @@ function MessageItem({ message, streaming, active, store }: {
       <AssistantAvatar />
       <div className="min-w-0 max-w-[88%]">
         <div className="rounded-[15px_15px_15px_5px] border border-[var(--line)] bg-white px-3.5 py-2.5 text-[12.5px] leading-6 text-[#44434b] shadow-[0_2px_10px_rgba(37,35,48,0.025)]">
-          <ReplyProgress steps={message.steps} streaming={streaming} hasText={!!message.content} />
+          <ReplyProgress
+            steps={message.steps}
+            streaming={streaming}
+            hasText={!!message.content}
+            phase={phase}
+          />
           {message.content && <RichText content={message.content} />}
           {!streaming && preview && <OrderCard preview={preview} active={active} store={store} />}
         </div>
@@ -292,8 +310,8 @@ function EmptyConversation({
         <div className="mx-auto mt-5 flex max-w-[590px] items-start gap-2 rounded-lg border border-[#dceadf] bg-[var(--success-bg)] px-3 py-2 text-left text-[10px] leading-4 text-[#3b6759]">
           <ShieldCheck className="mt-0.5 size-3.5 shrink-0" />
           <span>
-            对话由 Agents SDK 的 SQLiteSession 延续上下文；商品、价格和库存均为教学用
-            Mock 数据。
+            每轮消息先提取并保存采购 SPEC 快照，再按 SPEC 检索推荐；SQLiteSession
+            延续多轮上下文，商品与库存均为教学用 Mock 数据。
           </span>
         </div>
       </div>
@@ -304,6 +322,8 @@ function EmptyConversation({
 export default function ChatPage() {
   const [messages, setMessages] = useState<UiMessage[]>([]);
   const [conversationId, setConversationId] = useState<string | null>(null);
+  const [spec, setSpec] = useState<ProcurementSpec | null>(null);
+  const [replyPhase, setReplyPhase] = useState<ReplyPhase | null>(null);
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
   const [streamingReply, setStreamingReply] = useState<UiMessage | null>(null);
@@ -323,6 +343,7 @@ export default function ChatPage() {
   const [currentTitle, setCurrentTitle] = useState<string | null>(null);
   const scrollerRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const specLookupRef = useRef<Set<string>>(new Set());
 
   const refreshHealth = useCallback(async () => {
     setHealthStatus("checking");
@@ -420,6 +441,9 @@ export default function ChatPage() {
             }));
           if (restored.length > 0) setMessages(restored);
         }
+        if (isProcurementSpec(stored.spec)) {
+          setSpec(stored.spec);
+        }
       }
     } catch {
       window.localStorage.removeItem(STORAGE_KEY);
@@ -434,9 +458,32 @@ export default function ChatPage() {
       window.localStorage.removeItem(STORAGE_KEY);
       return;
     }
-    const state: StoredChat = { conversationId, messages };
+    const state: StoredChat = { conversationId, messages, spec };
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-  }, [conversationId, hydrated, messages, sending]);
+  }, [conversationId, hydrated, messages, sending, spec]);
+
+  useEffect(() => {
+    if (!hydrated || !userId || !conversationId || spec || sending) return;
+    if (specLookupRef.current.has(conversationId)) return;
+    specLookupRef.current.add(conversationId);
+    let cancelled = false;
+    void (async () => {
+      try {
+        const response = await fetch(
+          `/api/agent/conversations/${encodeURIComponent(conversationId)}`,
+          { headers: { "x-user-id": userId }, cache: "no-store" },
+        );
+        if (!response.ok) return;
+        const payload = (await response.json()) as Partial<ConversationDetailResponse>;
+        if (!cancelled && isProcurementSpec(payload.spec)) setSpec(payload.spec);
+      } catch {
+        // The chat can still continue; the next turn will emit a fresh SPEC snapshot.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [conversationId, hydrated, sending, spec, userId]);
 
   useEffect(() => {
     if (!conversationId) {
@@ -474,6 +521,8 @@ export default function ChatPage() {
     if (sending) return;
     setConversationId(null);
     setCurrentTitle(null);
+    setSpec(null);
+    setReplyPhase(null);
     setMessages([]);
     setDraft("");
     setError(null);
@@ -511,6 +560,7 @@ export default function ChatPage() {
     setError(null);
     setSending(true);
     setStreamingReply({ id: replyId, role: "assistant", content: "" });
+    setReplyPhase("extracting_spec");
     setMessages((current) => [...current, userMessage]);
 
     try {
@@ -531,12 +581,18 @@ export default function ChatPage() {
         throw new Error(await readErrorDetail(response));
       }
 
-      const payload = await readChatStream(response, (content, steps) => {
+      const payload = await readChatStream(response, (content, steps, nextSpec, nextPhase) => {
         setStreamingReply({ id: replyId, role: "assistant", content, steps });
+        setReplyPhase(nextPhase);
+        if (nextSpec) {
+          setSpec(nextSpec);
+          setConversationId((current) => current ?? nextSpec.conversation_id);
+        }
       });
 
       setConversationId(payload.conversation_id);
       setCurrentTitle(payload.title);
+      if (payload.spec) setSpec(payload.spec);
       setMessages((current) => [
         ...current,
         {
@@ -560,6 +616,7 @@ export default function ChatPage() {
     } finally {
       activeRequest.current = null;
       setStreamingReply(null);
+      setReplyPhase(null);
       setSending(false);
     }
   };
@@ -570,6 +627,7 @@ export default function ChatPage() {
     if (conversation.conversation_id === conversationId) return;
 
     setSwitchingId(conversation.conversation_id);
+    specLookupRef.current.add(conversation.conversation_id);
     setError(null);
     try {
       const response = await fetch(
@@ -587,6 +645,8 @@ export default function ChatPage() {
 
       setConversationId(conversation.conversation_id);
       setCurrentTitle(payload.title ?? conversation.title);
+      setSpec(isProcurementSpec(payload.spec) ? payload.spec : null);
+      setReplyPhase(null);
       setMessages(
         payload.messages.map((message) => ({
           id: nextId(),
@@ -646,6 +706,8 @@ export default function ChatPage() {
     if (targetId === conversationId) {
       setConversationId(null);
       setCurrentTitle(null);
+      setSpec(null);
+      setReplyPhase(null);
       setMessages([]);
       setDraft("");
       setError(null);
@@ -698,7 +760,7 @@ export default function ChatPage() {
       <PageHeader
         section="实时导购"
         title="多轮购物顾问"
-        description="OpenAI Agents SDK 负责对话与工具编排 · 商品和库存来自 mall-service Mock API"
+        description="每轮先提取并保存采购 SPEC，再由 OpenAI Agents SDK 按 SPEC 编排工具与推荐"
         status={statusBadge}
         actions={
           <>
@@ -797,6 +859,7 @@ export default function ChatPage() {
                     streaming={message.id === streamingReply?.id}
                     active={message === visibleMessages.at(-1)}
                     store={store}
+                    phase={message.id === streamingReply?.id ? replyPhase : null}
                   />
                 ))}
               </div>
@@ -911,8 +974,13 @@ export default function ChatPage() {
           </div>
         </section>
 
-        <aside className="hidden min-h-0 w-[304px] shrink-0 overflow-y-auto border-l border-[var(--line)] bg-[#f4f2ec] p-4 2xl:block">
+        <aside className="hidden min-h-0 w-[304px] shrink-0 overflow-y-auto border-l border-[var(--line)] bg-[#f4f2ec] p-4 xl:block">
           <div className="space-y-3">
+            <ProcurementSpecPanel
+              spec={spec}
+              extracting={sending && replyPhase === "extracting_spec"}
+            />
+
             <section className="panel p-3.5">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-[11px] font-semibold text-[var(--ink)]">
@@ -1002,14 +1070,15 @@ export default function ChatPage() {
                   <Database className="size-3.5 text-[var(--teal)]" />
                   导购工作流
                 </div>
-                <span className="text-[9px] text-[var(--faint)]">4 步</span>
+                <span className="text-[9px] text-[var(--faint)]">5 步</span>
               </div>
               <ol className="mt-3 space-y-2.5">
                 {[
-                  ["明确需求", "预算、用途与偏好"],
-                  ["调用工具", "搜索候选并读取详情"],
+                  ["保存采购 SPEC", "预算、场景与品牌偏好"],
+                  ["按 SPEC 检索", "硬约束过滤并排序候选"],
+                  ["读取商品详情", "核对卖点与完整参数"],
                   ["核对库存", "确认模拟 SKU 可供应"],
-                  ["给出建议", "排序并说明取舍"],
+                  ["给出建议", "按 SPEC 说明排序与取舍"],
                 ].map(([title, detail], index) => (
                   <li key={title} className="flex items-start gap-2.5">
                     <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-[var(--violet-wash)] text-[9px] font-semibold text-[var(--violet-strong)] data-number">

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { CheckCircle2, ChevronRight, CircleAlert, LoaderCircle } from "lucide-react";
 
-import type { ToolStep } from "@/lib/chat-stream";
+import type { ReplyPhase, ToolStep } from "@/lib/chat-stream";
 
 function StepList({ steps }: { steps: ToolStep[] }) {
   return (
@@ -26,10 +26,12 @@ export function ReplyProgress({
   steps,
   streaming,
   hasText,
+  phase,
 }: {
   steps?: ToolStep[];
   streaming: boolean;
   hasText: boolean;
+  phase?: ReplyPhase | null;
 }) {
   const [seconds, setSeconds] = useState(0);
   useEffect(() => {
@@ -57,14 +59,23 @@ export function ReplyProgress({
   }
 
   const running = steps?.some((step) => step.status === "running");
-  const label = !steps ? "正在发送消息" : hasText ? "正在生成回复"
-    : steps.length ? "正在整理查询结果" : "正在分析你的需求";
+  const label = phase === "extracting_spec"
+    ? "正在提取并保存采购 SPEC"
+    : running
+      ? "正在查询模拟商城"
+      : hasText
+        ? "正在生成回复"
+        : phase === "generating" && !steps?.length
+          ? "正在根据 SPEC 组织建议"
+          : steps?.length
+            ? "正在整理查询结果"
+            : "正在发送消息";
   return (
     <div className={hasText ? "mb-2 space-y-1.5 border-b border-[var(--line)] pb-2" : "space-y-1.5"}>
       {steps && steps.length > 0 && <StepList steps={steps} />}
       <div className="flex items-center gap-2 text-[11.5px] leading-5 text-[var(--muted-foreground)]">
         {!running && <LoaderCircle className="size-3.5 animate-spin text-[var(--violet)]" />}
-        {running ? "正在查询模拟商城" : label}
+        {label}
         <span aria-hidden="true" className="text-[10px] tabular-nums text-[var(--faint)]">
           {seconds} 秒
         </span>

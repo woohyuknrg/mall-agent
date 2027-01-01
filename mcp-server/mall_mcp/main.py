@@ -75,6 +75,10 @@ def create_app(
         min_price: int | None = None,
         keyword: str = "",
         use_case: str = "",
+        brand: str = "",
+        category: str = "",
+        color: str = "",
+        memory_size: str = "",
         in_stock_only: bool = False,
     ) -> list[dict[str, Any]]:
         """按预算（元）、关键词、用途和库存筛选模拟商品。"""
@@ -83,6 +87,10 @@ def create_app(
             "min_price": min_price,
             "keyword": keyword,
             "use_case": use_case,
+            "brand": brand,
+            "category": category,
+            "color": color,
+            "memory_size": memory_size,
             "in_stock_only": in_stock_only,
         }
         return await request(
