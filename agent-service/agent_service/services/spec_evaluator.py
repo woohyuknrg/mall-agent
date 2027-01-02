@@ -83,7 +83,7 @@ def _spec_attribute_matches(product: dict[str, Any], attribute: SpecAttribute) -
     return str(actual).strip().casefold() == str(attribute.value).strip().casefold()
 
 
-def _passes_hard_constraints(product: dict[str, Any], spec: ProcurementSpec) -> bool:
+def passes_hard_constraints(product: dict[str, Any], spec: ProcurementSpec) -> bool:
     if spec.category and not _category_matches(product, spec.category):
         return False
     if spec.quantity is not None and int(product.get("stock", 0)) < spec.quantity:
@@ -198,5 +198,5 @@ def filter_and_rank_products(
         ]
     if spec is None:
         return candidates
-    eligible = [product for product in candidates if _passes_hard_constraints(product, spec)]
+    eligible = [product for product in candidates if passes_hard_constraints(product, spec)]
     return sorted(eligible, key=lambda product: -_score_product(product, spec))

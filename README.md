@@ -148,7 +148,7 @@ npm run dev
 
 ## Agent 接口
 
-`POST /api/v1/chat` 每轮先判定商品类目并召回属性，结合上一版快照与本轮消息保存新版采购 SPEC，再由 `PlanEngine` 按 G4C 推进六步采购计划：并行查询或复用历史订单、浏览记录和购物车；信息不足时进入 `waiting_user` 并只追问阻塞缺口；信息齐全后过滤排序候选，最后由主 Agent 基于合格候选生成推荐。类目未确定、SPEC 提取失败或关键需求不足时不会提前推荐。`/chat` 右侧面板展示真实采购计划、六步状态、缺口、上下文来源、候选结果和可编辑的采购需求。
+`POST /api/v1/chat` 每轮先判定类目、召回属性并保存新 SPEC，再由 PlanEngine 推进采购计划。信息收集通过 Checkpoint 后，搜索参数 Agent 读取完整 SPEC 与商品搜索 Tool 定义，通过 Tool Calling 生成参数；代码校验硬约束映射并阻止软偏好升级，随后 Runtime 调用 mall-service 普通搜索接口，主推荐 Agent 结合完整 SPEC 与原始候选完成筛选、排序、理由和取舍。`/chat` 右侧面板区分展示 SPEC 版本、模型 Tool Arguments、实际业务参数、原始候选和最终推荐。完整课堂案例见 [SPEC 驱动商品推荐演示](docs/spec-driven-recommendation-demo.md)。
 
 ```bash
 curl -X POST http://127.0.0.1:8001/api/v1/chat \

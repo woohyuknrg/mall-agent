@@ -9,6 +9,8 @@ import {
   LoaderCircle,
   Pencil,
   Save,
+  Search,
+  Sparkles,
   X,
 } from "lucide-react";
 
@@ -125,12 +127,14 @@ export function PurchasePlanPanel({
 
   const status = PLAN_STATUS[plan.status] ?? PLAN_STATUS.running;
   const activeQuestions = plan.questions.length > 0 ? plan.questions : plan.gaps.filter((gap) => gap.blocking);
-  const primary = plan.candidates.find((item) => item.sku === plan.recommendation?.primary_sku) ?? plan.candidates[0];
   const portabilityValue = spec && typeof spec.facts.portability?.value === "string"
     ? spec.facts.portability.value
     : null;
   const replacementReason = spec && typeof spec.facts.replacement_reason?.value === "string"
     ? spec.facts.replacement_reason.value
+    : null;
+  const memoryPriorityValue = spec && typeof spec.facts.memory_priority?.value === "string"
+    ? spec.facts.memory_priority.value
     : null;
 
   const toggleUseCase = (name: string) => {
@@ -198,7 +202,10 @@ export function PurchasePlanPanel({
                 <li className="flex gap-1.5"><CheckCircle2 className="mt-0.5 size-3 shrink-0 text-[var(--success)]" />内存：至少 {String(spec.hard_constraints.find((item) => item.key === "memory_gb")?.value)}GB</li>
               )}
               {portabilityValue && (
-                <li className="flex gap-1.5"><CheckCircle2 className="mt-0.5 size-3 shrink-0 text-[var(--success)]" />便携：{portabilityValue === "daily_commute" ? "每天通勤携带" : portabilityValue === "occasional" ? "偶尔携带" : "固定位置使用"}</li>
+                <li className="flex gap-1.5"><CheckCircle2 className="mt-0.5 size-3 shrink-0 text-[var(--success)]" />便携：{portabilityValue === "daily_commute" ? "每天通勤携带" : portabilityValue === "occasional" ? "偶尔携带" : portabilityValue === "not_needed" ? "不做轻便优先" : "固定位置使用"}</li>
+              )}
+              {memoryPriorityValue && memoryPriorityValue !== "not_needed" && (
+                <li className="flex gap-1.5"><CheckCircle2 className="mt-0.5 size-3 shrink-0 text-[var(--success)]" />内存偏好：{memoryPriorityValue === "high" ? "大内存优先" : "一般"}</li>
               )}
               {replacementReason && (
                 <li className="flex gap-1.5"><CheckCircle2 className="mt-0.5 size-3 shrink-0 text-[var(--success)]" />换机原因：{replacementReason}</li>
@@ -287,30 +294,81 @@ export function PurchasePlanPanel({
         })}
       </div>
 
-      {plan.candidates.length > 0 && (
-        <div className="mt-3">
-          <div className="mb-1.5 flex items-center justify-between text-[9.5px] font-medium text-[var(--muted-foreground)]">
-            <span>{plan.status === "completed" ? "推荐结果" : "合格候选"}</span>
-            <span>{plan.candidates.length} 款</span>
+      {plan.recommendation_trace && (
+        <div className="mt-3 space-y-2.5">
+          <div className="rounded-lg border border-[var(--line)] bg-[#faf9f5] p-2.5">
+            <div className="flex items-center gap-1.5 text-[9.5px] font-medium text-[var(--ink)]">
+              <Search className="size-3 text-[var(--violet)]" />搜索执行记录
+            </div>
+            <details className="mt-1.5" open>
+              <summary className="cursor-pointer text-[8.5px] text-[var(--muted-foreground)]">
+                模型生成的 Tool Arguments JSON
+              </summary>
+              <pre className="mt-1 max-h-32 overflow-auto rounded bg-[#24222c] p-2 font-mono text-[8px] leading-4 text-[#ebe8f5]">{JSON.stringify(plan.recommendation_trace.generated_arguments, null, 2)}</pre>
+            </details>
+            <details className="mt-1.5">
+              <summary className="cursor-pointer text-[8.5px] text-[var(--muted-foreground)]">
+                最终业务接口参数
+              </summary>
+              <pre className="mt-1 max-h-32 overflow-auto rounded bg-[#efede7] p-2 font-mono text-[8px] leading-4 text-[#4d4a58]">{JSON.stringify(plan.recommendation_trace.business_params, null, 2)}</pre>
+            </details>
+            {plan.recommendation_trace.validation_notes.length > 0 && (
+              <ul className="mt-2 space-y-1 text-[8.5px] leading-4 text-[#8c641f]">
+                {plan.recommendation_trace.validation_notes.slice(0, 4).map((note) => (
+                  <li key={note}>• {note}</li>
+                ))}
+              </ul>
+            )}
           </div>
-          <div className="space-y-1.5">
-            {plan.candidates.slice(0, 3).map((item, index) => (
-              <div key={item.sku} className={`rounded-lg border px-2.5 py-2 ${item.sku === primary?.sku ? "border-[#cfc8ef] bg-[#f7f5fd]" : "border-[var(--line)] bg-white"}`}>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="truncate text-[10px] font-semibold text-[var(--ink)]">
-                    {index === 0 && plan.status === "completed" ? "首选 · " : ""}{item.name}
-                  </span>
-                  <strong className="shrink-0 text-[10px] tabular-nums">{money(item.price)}</strong>
-                </div>
-                <div className="mt-1 text-[8.5px] text-[var(--muted-foreground)]">
-                  {[item.brand, item.memory_size || (item.memory_gb ? `${item.memory_gb}GB` : ""), item.weight_kg ? `${item.weight_kg}kg` : "", item.stock > 0 ? `库存 ${item.stock}` : "缺货"].filter(Boolean).join(" · ")}
-                </div>
-                <div className="mt-1 text-[8px] text-[var(--faint)]">
-                  来源：{item.sources.includes("cart") ? "购物车" : "商品搜索"}
-                </div>
+
+          <div>
+            <div className="mb-1.5 flex items-center justify-between text-[9.5px] font-medium text-[var(--muted-foreground)]">
+              <span>业务接口原始候选</span>
+              <span>{plan.recommendation_trace.raw_candidates.length} 款</span>
+            </div>
+            {plan.recommendation_trace.raw_candidates.length > 0 ? (
+              <div className="max-h-60 space-y-1.5 overflow-y-auto pr-0.5">
+                {plan.recommendation_trace.raw_candidates.map((item) => {
+                  const eligible = plan.recommendation_trace?.eligible_candidates.some((candidate) => candidate.sku === item.sku);
+                  return (
+                    <div key={item.sku} className={`rounded-lg border px-2.5 py-2 ${eligible ? "border-[var(--line)] bg-white" : "border-[var(--danger-line)] bg-[#fdf6f4]"}`}>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="truncate text-[9.5px] font-semibold text-[var(--ink)]">{item.name}</span>
+                        <strong className="shrink-0 text-[9.5px] tabular-nums">{money(item.price)}</strong>
+                      </div>
+                      <div className="mt-1 text-[8px] text-[var(--muted-foreground)]">
+                        {[item.sku, item.memory_gb ? `${item.memory_gb}GB` : "", item.weight_kg ? `${item.weight_kg}kg` : "", item.gpu].filter(Boolean).join(" · ")}
+                      </div>
+                      <div className={`mt-1 text-[8px] ${eligible ? "text-[var(--success)]" : "text-[var(--danger)]"}`}>
+                        {eligible ? "通过硬约束，进入模型筛选" : "未通过硬约束，仅保留在原始记录"}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
-            ))}
+            ) : (
+              <p className="rounded-lg border border-dashed border-[var(--line-strong)] bg-[#faf9f5] px-2.5 py-2 text-[9.5px] text-[var(--muted-foreground)]">业务接口没有返回符合搜索参数的候选商品。</p>
+            )}
           </div>
+
+          {plan.recommendation_trace.final_recommendations.length > 0 && (
+            <div>
+              <div className="mb-1.5 flex items-center justify-between text-[9.5px] font-medium text-[var(--muted-foreground)]">
+                <span className="inline-flex items-center gap-1"><Sparkles className="size-3 text-[var(--violet)]" />最终推荐结果</span>
+                <span>{plan.recommendation_trace.final_recommendations.length} 款</span>
+              </div>
+              <div className="space-y-1.5">
+                {plan.recommendation_trace.final_recommendations.map((item) => (
+                  <div key={item.sku} className="rounded-lg border border-[#cfc8ef] bg-[#f7f5fd] px-2.5 py-2">
+                    <div className="text-[9.5px] font-semibold text-[var(--ink)]">{item.rank}. {item.name}</div>
+                    <div className="mt-1 font-mono text-[8px] text-[var(--faint)]">{item.sku}</div>
+                    {item.reason && <p className="mt-1 text-[8.5px] leading-4 text-[#504779]">理由：{item.reason}</p>}
+                    {item.tradeoffs && <p className="mt-0.5 text-[8.5px] leading-4 text-[#76551f]">取舍：{item.tradeoffs}</p>}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
 

@@ -197,7 +197,8 @@ class FactsPatch(BaseModel):
     pain_points: list[str] | None = None
     old_device_model: str | None = Field(default=None, max_length=120)
     old_device_specs: str | None = Field(default=None, max_length=300)
-    portability: Literal["daily_commute", "occasional", "stationary"] | None = None
+    portability: Literal["daily_commute", "occasional", "stationary", "not_needed"] | None = None
+    memory_priority: Literal["high", "normal", "not_needed"] | None = None
     evidence: str = Field(default="", max_length=500)
 
 

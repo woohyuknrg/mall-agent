@@ -1,4 +1,6 @@
-from fastapi import APIRouter, HTTPException
+from typing import Annotated
+
+from fastapi import APIRouter, HTTPException, Query
 
 from mall_service.models.category import CategoryAttributesResponse, CategorySummary
 from mall_service.models.product import Product
@@ -36,8 +38,11 @@ def get_category_attributes(category_id: str) -> CategoryAttributesResponse:
 @api_router.get("/products", response_model=list[Product], tags=["products"])
 def list_products(
     max_price: int | None = None,
+    min_memory_gb: int | None = None,
+    max_weight_kg: float | None = None,
     min_price: int | None = None,
     keyword: str = "",
+    tags: Annotated[list[str] | None, Query()] = None,
     use_case: str = "",
     brand: str = "",
     category: str = "",
@@ -52,6 +57,10 @@ def list_products(
         products = [product for product in products if product.category == normalized_category]
     if max_price is not None:
         products = [product for product in products if product.price <= max_price]
+    if min_memory_gb is not None:
+        products = [product for product in products if product.memory_gb >= min_memory_gb]
+    if max_weight_kg is not None:
+        products = [product for product in products if product.weight_kg <= max_weight_kg]
     if min_price is not None:
         products = [product for product in products if product.price >= min_price]
     if keyword:
@@ -61,9 +70,27 @@ def list_products(
             for product in products
             if normalized_keyword
             in " ".join(
-                [product.name, product.summary, *product.highlights, *product.use_cases]
+                [
+                    product.name,
+                    product.brand,
+                    product.summary,
+                    product.cpu,
+                    product.gpu,
+                    product.storage,
+                    *product.highlights,
+                    *product.use_cases,
+                    *product.tags,
+                ]
             ).lower()
         ]
+    if tags:
+        normalized_tags = [tag.strip().lower() for tag in tags if tag.strip()]
+        if normalized_tags:
+            products = [
+                product
+                for product in products
+                if all(tag in {item.lower() for item in product.tags} for tag in normalized_tags)
+            ]
     if use_case.strip():
         normalized_use_case = use_case.strip().lower()
         products = [

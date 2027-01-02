@@ -41,7 +41,7 @@ python mcp-server/examples/mcp_client.py --user-id demo-user --tool list_orders
 
 | 工具 | 参数 | 行为 |
 | --- | --- | --- |
-| `search_products` | 可选 `min_price`、`max_price`、`keyword`、`use_case`、`brand`、`category`、`color`、`memory_size`、`in_stock_only` | 返回商品列表 |
+| `search_products` | 可选 `max_price`、`min_memory_gb`、`max_weight_kg`、`keyword`、`tags`、`min_price`、`use_case`、`brand`、`category`、`color`、`memory_size`、`in_stock_only` | 返回完整商品列表 |
 | `get_product_detail` | `sku` | 商品详情 |
 | `get_product_inventory` | `sku` | 商品名称、价格和库存 |
 | `prepare_order` | `conversation_id`、`sku`，可选 `quantity` 和 `ttl_seconds` | 保存草稿 |

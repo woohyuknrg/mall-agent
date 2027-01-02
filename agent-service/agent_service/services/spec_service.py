@@ -77,7 +77,8 @@ _EXTRACTOR_GUIDE = """
   * replacement_reason：换机原因，例如“内存不足”“运行速度慢”。
   * pain_points：当前使用痛点数组，例如 ["多个 Docker 容器导致内存不足"]。
   * old_device_model / old_device_specs：用户主动说出的旧设备信息；历史订单事实由系统写入，模型不得编造。
-  * portability：用户明确说每天随身通勤写 daily_commute，偶尔携带写 occasional，基本固定使用写 stationary。
+  * portability：用户明确说每天随身通勤写 daily_commute，偶尔携带写 occasional，基本固定使用写 stationary；用户明确说“不用考虑轻便/不考虑便携”写 not_needed。
+  * memory_priority：用户明确说“大内存优先/大内存更重要”写 high；用户明确说“不考虑大内存优先”写 not_needed；没有明确优先级写 null。它只是软偏好，不是最低内存硬约束。
   * evidence 填本轮用户原话片段。
 - hard_constraints / soft_preferences：只有本轮提到或修改商品属性要求时才填写对应完整列表，否则 null。
   支持 key：memory_gb、gpu、screen_inches、weight_kg、battery_hours。
@@ -491,6 +492,7 @@ def apply_spec_patch(
             "old_device_model",
             "old_device_specs",
             "portability",
+            "memory_priority",
         ):
             value = getattr(patch.facts, field_name)
             if value is not None:

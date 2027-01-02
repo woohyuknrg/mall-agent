@@ -17,6 +17,9 @@ class Product(BaseModel):
     network: str = ""
     memory_gb: int = Field(default=0, ge=0)
     gpu: str = ""
+    cpu: str = ""
+    storage: str = ""
     screen_inches: float = Field(default=0, ge=0)
     weight_kg: float = Field(default=0, ge=0)
     battery_hours: float = Field(default=0, ge=0)
+    tags: list[str] = Field(default_factory=list)

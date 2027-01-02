@@ -174,7 +174,7 @@ def _utc_now() -> str:
 
 def _seed_demo_context(db: sqlite3.Connection) -> None:
     demo_user = "demo-shopper-0001"
-    old_product = product_repository.get("NB-AIR13")
+    old_product = product_repository.get("NB-AIR14")
     if old_product is not None:
         snapshot = old_product.model_dump(mode="json")
         snapshot.update({"price": 5499, "memory_size": "16GB", "memory_gb": 16})

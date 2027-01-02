@@ -82,11 +82,14 @@ export interface PlanCandidate {
   network: string;
   memory_gb: number;
   gpu: string;
+  cpu: string;
+  storage: string;
   screen_inches: number;
   weight_kg: number;
   battery_hours: number;
   use_cases: string[];
   highlights: string[];
+  tags: string[];
   sources: string[];
 }
 
@@ -94,6 +97,34 @@ export interface PlanRecommendation {
   primary_sku: string;
   alternative_skus: string[];
   rationale: string;
+}
+
+export interface RecommendationItem {
+  rank: number;
+  sku: string;
+  name: string;
+  reason: string;
+  tradeoffs: string;
+}
+
+export interface RecommendationTrace {
+  run_id: string;
+  plan_id: string;
+  conversation_id: string;
+  user_id: string;
+  spec_version: number;
+  status: "searching" | "candidates_ready" | "completed" | "failed";
+  generated_arguments: Record<string, unknown>;
+  validated_arguments: Record<string, unknown>;
+  business_params: Record<string, unknown>;
+  validation_notes: string[];
+  raw_candidates: PlanCandidate[];
+  eligible_candidates: PlanCandidate[];
+  final_recommendations: RecommendationItem[];
+  recommendation_text: string;
+  error: string | null;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface PurchasePlan {
@@ -115,6 +146,7 @@ export interface PurchasePlan {
   questions: SpecGap[];
   candidates: PlanCandidate[];
   recommendation: PlanRecommendation | null;
+  recommendation_trace?: RecommendationTrace | null;
   current_step: string;
   created_at: string;
   updated_at: string;

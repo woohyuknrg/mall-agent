@@ -45,10 +45,14 @@ def _mcp_result_list(result: Any) -> list[dict[str, Any]]:
 @function_tool
 async def search_products(
     ctx: RunContextWrapper[ShoppingContext],
+    max_price: int | None = None,
+    min_memory_gb: int | None = None,
+    max_weight_kg: float | None = None,
     keyword: str = "",
+    tags: list[str] | None = None,
     use_case: str = "",
 ) -> str:
-    """按当前已保存的采购 SPEC 自动过滤和排序商品；keyword 只用于进一步缩小范围。"""
+    """按最高价格、最低内存、最大重量、关键词和商品标签搜索模拟商品。"""
     shopping = ctx.context
     spec = shopping.spec
     if spec is not None and not spec.category:
@@ -58,14 +62,35 @@ async def search_products(
         return json.dumps([], ensure_ascii=False)
 
     arguments: dict[str, Any] = {}
+    if max_price is not None:
+        arguments["max_price"] = max_price
+    if min_memory_gb is not None:
+        arguments["min_memory_gb"] = min_memory_gb
+    if max_weight_kg is not None:
+        arguments["max_weight_kg"] = max_weight_kg
     if lower is not None:
-        arguments["min_price"] = lower
+        arguments["min_price"] = max(lower, int(arguments.get("min_price", lower)))
     if upper is not None:
-        arguments["max_price"] = upper
+        arguments["max_price"] = min(upper, int(arguments.get("max_price", upper)))
+    if spec:
+        for item in spec.hard_constraints:
+            if item.origin != "confirmed" or item.constraint != "hard":
+                continue
+            if item.key == "memory_gb" and item.operator == ">=":
+                arguments["min_memory_gb"] = max(
+                    int(arguments.get("min_memory_gb", 0)), int(item.value)
+                )
+            if item.key == "weight_kg" and item.operator == "<=":
+                current = arguments.get("max_weight_kg")
+                arguments["max_weight_kg"] = min(
+                    float(current) if current is not None else float(item.value), float(item.value)
+                )
     if spec and spec.category:
         arguments["category"] = spec.category
     if keyword.strip():
         arguments["keyword"] = keyword.strip()
+    if tags:
+        arguments["tags"] = tags
 
     if shopping.server:
         try:

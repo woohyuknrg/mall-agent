@@ -82,11 +82,14 @@ class PlanCandidate(BaseModel):
     network: str = ""
     memory_gb: int = 0
     gpu: str = ""
+    cpu: str = ""
+    storage: str = ""
     screen_inches: float = 0
     weight_kg: float = 0
     battery_hours: float = 0
     use_cases: list[str] = Field(default_factory=list)
     highlights: list[str] = Field(default_factory=list)
+    tags: list[str] = Field(default_factory=list)
     sources: list[str] = Field(default_factory=list)
 
 
@@ -94,6 +97,34 @@ class PlanRecommendation(BaseModel):
     primary_sku: str
     alternative_skus: list[str] = Field(default_factory=list)
     rationale: str = ""
+
+
+class RecommendationItem(BaseModel):
+    rank: int = Field(ge=1)
+    sku: str
+    name: str
+    reason: str = ""
+    tradeoffs: str = ""
+
+
+class RecommendationTrace(BaseModel):
+    run_id: str
+    plan_id: str
+    conversation_id: str
+    user_id: str
+    spec_version: int
+    status: Literal["searching", "candidates_ready", "completed", "failed"]
+    generated_arguments: dict[str, Any] = Field(default_factory=dict)
+    validated_arguments: dict[str, Any] = Field(default_factory=dict)
+    business_params: dict[str, Any] = Field(default_factory=dict)
+    validation_notes: list[str] = Field(default_factory=list)
+    raw_candidates: list[PlanCandidate] = Field(default_factory=list)
+    eligible_candidates: list[PlanCandidate] = Field(default_factory=list)
+    final_recommendations: list[RecommendationItem] = Field(default_factory=list)
+    recommendation_text: str = ""
+    error: str | None = None
+    created_at: str
+    updated_at: str
 
 
 class PurchasePlan(BaseModel):
@@ -115,6 +146,7 @@ class PurchasePlan(BaseModel):
     questions: list[SpecGap] = Field(default_factory=list)
     candidates: list[PlanCandidate] = Field(default_factory=list)
     recommendation: PlanRecommendation | None = None
+    recommendation_trace: RecommendationTrace | None = None
     current_step: str = "step_01"
     created_at: str
     updated_at: str

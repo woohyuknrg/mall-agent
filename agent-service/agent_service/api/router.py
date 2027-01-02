@@ -24,7 +24,7 @@ from agent_service.models.chat import (
     RenameConversationRequest,
     ToolStep,
 )
-from agent_service.models.plan import PlanChoice, PurchasePlan
+from agent_service.models.plan import PlanChoice, PurchasePlan, RecommendationTrace
 from agent_service.models.spec import (
     AttributeConstraint,
     BudgetPatch,
@@ -32,7 +32,12 @@ from agent_service.models.spec import (
     SpecTurnPatch,
     UseCaseRequirement,
 )
-from agent_service.repositories import conversation_repository, plan_repository, spec_repository
+from agent_service.repositories import (
+    conversation_repository,
+    plan_repository,
+    recommendation_repository,
+    spec_repository,
+)
 from agent_service.services import plan_engine, spec_service
 from agent_service.services.agent_runtime import (
     AgentRunResult,
@@ -193,6 +198,7 @@ async def _stream_reply(
                     candidates=advance.candidates,
                     output=item.output,
                     settings=settings,
+                    spec=spec,
                 )
                 yield _sse("plan", completed_plan.model_dump(mode="json"))
                 reply = _record_reply(
@@ -306,6 +312,7 @@ async def chat(
             candidates=advance.candidates,
             output=result.output,
             settings=settings,
+            spec=spec,
         )
         return _record_reply(
             settings,
@@ -387,6 +394,24 @@ async def get_conversation(
         messages=messages,
         spec=spec,
         plan=plan,
+    )
+
+
+@api_router.get(
+    "/conversations/{conversation_id}/recommendation-runs",
+    response_model=list[RecommendationTrace],
+    tags=["conversations"],
+)
+def list_recommendation_runs(
+    conversation_id: ConversationId,
+    user_id: UserId,
+) -> list[RecommendationTrace]:
+    settings = get_settings()
+    owner = conversation_repository.get_owner(settings.session_db_path, conversation_id)
+    if owner != user_id:
+        raise HTTPException(404, "会话不存在")
+    return recommendation_repository.list_runs(
+        settings.session_db_path, conversation_id, user_id
     )
 
 

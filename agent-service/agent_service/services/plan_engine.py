@@ -24,8 +24,8 @@ from agent_service.models.plan import (
     PurchasePlan,
 )
 from agent_service.models.spec import ProcurementSpec, SpecGap
-from agent_service.repositories import plan_repository
-from agent_service.services import context_collectors
+from agent_service.repositories import plan_repository, recommendation_repository
+from agent_service.services import context_collectors, spec_recommendation
 from agent_service.services.spec_evaluator import budget_query_bounds, filter_and_rank_products
 
 QUESTION_LIMIT = 3
@@ -643,7 +643,6 @@ async def advance_plan(
     plan.updated_at = _utc_now()
 
     orders_payload: list[dict[str, Any]] | None = None
-    cart_payload: list[dict[str, Any]] = []
     if spec.category:
         (
             (order_snapshot, order_hit),
@@ -665,8 +664,6 @@ async def advance_plan(
         plan.context_refs["cart"] = _ref_from_snapshot("cart", cart_snapshot)
         if isinstance(order_snapshot.payload, list):
             orders_payload = order_snapshot.payload
-        if isinstance(cart_snapshot.payload, list):
-            cart_payload = cart_snapshot.payload
 
         order_fp = _fingerprint([user_id, spec.category, "orders"])
         _set_step(
@@ -741,19 +738,17 @@ async def advance_plan(
     _set_step(plan, "step_04", "completed", output_ref=f"clearance:v{spec.version}")
     plan.current_step = "step_05"
     hard_fp = _fingerprint(_hard_filter_view(spec))
-    step05 = next(step for step in plan.steps if step.id == "step_05")
-    if step05.input_fingerprint != hard_fp and spec.category:
-        _set_step(plan, "step_06", "pending")
-        plan.recommendation = None
+    _set_step(plan, "step_05", "running", fingerprint=hard_fp)
+    plan.recommendation = None
+    plan.recommendation_trace = None
 
     try:
-        candidates, candidate_key, search_used, cache_hit = await _resolve_candidates(
+        trace, candidates = await spec_recommendation.create_recommendation_trace(
             plan=plan,
             spec=spec,
-            cart_payload=cart_payload,
             settings=settings,
         )
-    except (httpx.HTTPError, ValueError, TypeError) as exc:
+    except Exception as exc:  # noqa: BLE001 - model/tool failures become a recoverable Plan failure
         plan.status = "failed"
         plan.current_step = "step_05"
         _set_step(
@@ -761,7 +756,7 @@ async def advance_plan(
             "step_05",
             "failed",
             fingerprint=hard_fp,
-            error=f"商品搜索失败：{type(exc).__name__}",
+            error=str(exc)[:300],
             increment_attempt=True,
         )
         _upsert_correction(plan, "SEARCH_FAILED", "search_products", "allow_retry_without_recommendation")
@@ -780,15 +775,17 @@ async def advance_plan(
             ),
         )
 
+    plan.recommendation_trace = trace
     plan.context_refs["candidate_products"] = PlanContextRef(
         status="ready" if candidates else "empty",
-        cache_key=candidate_key,
-        fetched_at=_utc_now(),
+        cache_key=trace.run_id,
+        fetched_at=trace.created_at,
         summary={
-            "count": len(candidates),
-            "search_used": search_used,
-            "cache_hit": cache_hit,
+            "raw_count": len(trace.raw_candidates),
+            "eligible_count": len(candidates),
             "skus": [item.sku for item in candidates],
+            "generated_arguments": trace.generated_arguments,
+            "validated_arguments": trace.validated_arguments,
         },
     )
     plan.candidates = candidates
@@ -797,8 +794,8 @@ async def advance_plan(
         "step_05",
         "completed",
         fingerprint=hard_fp,
-        output_ref=candidate_key,
-        increment_attempt=not cache_hit,
+        output_ref=trace.run_id,
+        increment_attempt=True,
     )
     plan.checkpoints = [
         *checkpoints,
@@ -814,6 +811,9 @@ async def advance_plan(
             text="推荐结果通过 SPEC 校验",
             status="unknown",
             blocking=True,
+            evidence=(
+                f"原始候选 {len(trace.raw_candidates)} 款，通过硬约束 {len(candidates)} 款"
+            ),
         ),
     ]
     plan.success_criteria = [
@@ -852,7 +852,7 @@ async def advance_plan(
 
     plan.status = "running"
     plan.current_step = "step_06"
-    _set_step(plan, "step_06", "running", output_ref=candidate_key)
+    _set_step(plan, "step_06", "running", output_ref=trace.run_id)
     plan.choice = PlanChoice(
         selected_action="recommend",
         allowed_actions=["recommend", "prepare_order"],
@@ -873,15 +873,37 @@ def complete_plan(
     candidates: list[PlanCandidate],
     output: str,
     settings: Settings,
+    spec: ProcurementSpec | None = None,
 ) -> PurchasePlan:
     if not candidates:
         return plan
     plan.status = "completed"
     plan.current_step = "step_06"
-    _set_step(plan, "step_06", "completed", output_ref=plan.context_refs.get("candidate_products").cache_key if plan.context_refs.get("candidate_products") else None)
+    trace = plan.recommendation_trace
+    if trace is not None and spec is not None:
+        trace = spec_recommendation.finalize_recommendation(
+            trace=trace,
+            spec=spec,
+            output=output,
+            settings=settings,
+        )
+        plan.recommendation_trace = trace
+    final_items = trace.final_recommendations if trace is not None else []
+    primary_sku = final_items[0].sku if final_items else candidates[0].sku
+    alternative_skus = (
+        [item.sku for item in final_items[1:]]
+        if final_items
+        else [item.sku for item in candidates[1:]]
+    )
+    _set_step(
+        plan,
+        "step_06",
+        "completed",
+        output_ref=trace.run_id if trace is not None else None,
+    )
     plan.recommendation = PlanRecommendation(
-        primary_sku=candidates[0].sku,
-        alternative_skus=[item.sku for item in candidates[1:]],
+        primary_sku=primary_sku,
+        alternative_skus=alternative_skus,
         rationale=output[:1000],
     )
     for checkpoint in plan.checkpoints:
@@ -913,6 +935,13 @@ def fail_plan(
 ) -> PurchasePlan:
     plan.status = "failed"
     _set_step(plan, "step_06", "failed", error=code)
+    if plan.recommendation_trace is not None:
+        failed_trace = plan.recommendation_trace.model_copy(
+            update={"status": "failed", "error": code}
+        )
+        plan.recommendation_trace = recommendation_repository.save_run(
+            settings.session_db_path, failed_trace
+        )
     _upsert_correction(plan, code, "agent_recommendation", action)
     plan.choice = PlanChoice(
         selected_action="retry_recommendation",

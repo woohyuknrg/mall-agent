@@ -72,8 +72,11 @@ def create_app(
     @server.tool(annotations=READ_ONLY)
     async def search_products(
         max_price: int | None = None,
+        min_memory_gb: int | None = None,
+        max_weight_kg: float | None = None,
         min_price: int | None = None,
         keyword: str = "",
+        tags: list[str] | None = None,
         use_case: str = "",
         brand: str = "",
         category: str = "",
@@ -84,8 +87,11 @@ def create_app(
         """按预算（元）、关键词、用途和库存筛选模拟商品。"""
         filters = {
             "max_price": max_price,
+            "min_memory_gb": min_memory_gb,
+            "max_weight_kg": max_weight_kg,
             "min_price": min_price,
             "keyword": keyword,
+            "tags": tags,
             "use_case": use_case,
             "brand": brand,
             "category": category,

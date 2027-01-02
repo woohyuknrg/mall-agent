@@ -284,6 +284,11 @@ def delete_conversation(db_path: Path, conversation_id: str, user_id: str) -> bo
                 """DELETE FROM purchase_plan_events WHERE plan_id NOT IN
                    (SELECT plan_id FROM purchase_plans)"""
             )
+        if _table_exists(connection, "spec_recommendation_runs"):
+            connection.execute(
+                "DELETE FROM spec_recommendation_runs WHERE conversation_id = ? AND user_id = ?",
+                (conversation_id, user_id),
+            )
         connection.execute(
             f"DELETE FROM {META_TABLE} WHERE conversation_id = ? AND user_id = ?",
             (conversation_id, user_id),

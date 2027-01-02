@@ -15,16 +15,23 @@ from agent_service.models.category import (
     CategorySummary,
 )
 from agent_service.models.chat import ToolStep
-from agent_service.models.plan import PlanCandidate, PurchasePlan
+from agent_service.models.plan import PlanCandidate, PurchasePlan, RecommendationTrace
 from agent_service.models.spec import (
+    AttributeConstraint,
     BrandPreferencePatch,
     BudgetPatch,
     SpecAttributeDraft,
     SpecTurnPatch,
     UseCaseRequirement,
 )
-from agent_service.repositories import spec_repository
-from agent_service.services import category_service, context_collectors, plan_engine, spec_service
+from agent_service.repositories import recommendation_repository, spec_repository
+from agent_service.services import (
+    category_service,
+    context_collectors,
+    plan_engine,
+    spec_recommendation,
+    spec_service,
+)
 from agent_service.services.agent_runtime import AgentRunResult
 
 client = TestClient(app)
@@ -152,7 +159,7 @@ def install_fake_plan(monkeypatch) -> None:
             ready_for_recommendation=True,
         )
 
-    def fake_complete(*, plan, candidates, output, settings):
+    def fake_complete(*, plan, candidates, output, settings, spec=None):
         return plan.model_copy(update={"status": "completed", "version": plan.version + 1})
 
     def fake_fail(*, plan, code, action, settings):
@@ -711,26 +718,48 @@ def test_real_plan_waits_for_requirements_then_accepts_panel_edits(tmp_path, mon
         calls["cart"] += 1
         return context_collectors.ContextFetchResult(status="empty", payload=[])
 
-    async def catalog(spec, current_settings):
+    async def create_trace(*, plan, spec, settings, client=None):
         calls["catalog"] += 1
-        return [
-            {
-                "sku": "NB-XP14",
-                "name": "星河 Pro 14",
-                "brand": "华为",
+        candidate = PlanCandidate(
+            sku="NB-XP14",
+            name="星河 Pro 14",
+            brand="华为",
+            category="laptop",
+            price=8299,
+            stock=28,
+            color="银色",
+            memory_size="32GB",
+            memory_gb=32,
+            gpu="集成显卡 · Intel Arc",
+            cpu="Intel Core Ultra 7 155H",
+            storage="1TB SSD",
+            weight_kg=1.38,
+            battery_hours=12.0,
+            use_cases=["开发", "办公", "通勤"],
+            tags=["轻薄本", "开发"],
+        )
+        now = "2026-12-30T00:00:00Z"
+        trace = RecommendationTrace(
+            run_id="rec_test_chat_0001",
+            plan_id=plan.plan_id,
+            conversation_id=plan.conversation_id,
+            user_id=plan.user_id,
+            spec_version=spec.version,
+            status="candidates_ready",
+            generated_arguments={"max_price": 10000, "min_memory_gb": 32},
+            validated_arguments={"max_price": 10000, "min_memory_gb": 32},
+            business_params={
                 "category": "laptop",
-                "price": 7599,
-                "stock": 28,
-                "color": "银色",
-                "memory_size": "32GB",
-                "memory_gb": 32,
-                "gpu": "集显 · Intel Arc",
-                "weight_kg": 1.38,
-                "battery_hours": 12.0,
-                "use_cases": ["开发", "办公", "通勤"],
-                "highlights": [],
-            }
-        ]
+                "max_price": 10000,
+                "min_memory_gb": 32,
+            },
+            raw_candidates=[candidate],
+            eligible_candidates=[candidate],
+            created_at=now,
+            updated_at=now,
+        )
+        trace = recommendation_repository.save_run(settings.session_db_path, trace)
+        return trace, [candidate]
 
     stream_called = False
 
@@ -742,7 +771,7 @@ def test_real_plan_waits_for_requirements_then_accepts_panel_edits(tmp_path, mon
     monkeypatch.setattr(context_collectors, "fetch_order_history", orders)
     monkeypatch.setattr(context_collectors, "fetch_browsing_history", browsing)
     monkeypatch.setattr(context_collectors, "fetch_cart", cart)
-    monkeypatch.setattr(plan_engine, "_fetch_catalog_products", catalog)
+    monkeypatch.setattr(spec_recommendation, "create_recommendation_trace", create_trace)
     monkeypatch.setattr(router_module, "stream_agent", unexpected_stream)
     headers = {"X-User-Id": USER_A, "Accept": "text/event-stream"}
 
@@ -787,3 +816,130 @@ def test_real_plan_waits_for_requirements_then_accepts_panel_edits(tmp_path, mon
     assert edited["plan"]["questions"] == []
     assert [item["sku"] for item in edited["plan"]["candidates"]] == ["NB-XP14"]
     assert calls == {"orders": 1, "browsing": 1, "cart": 1, "catalog": 1}
+
+
+def test_recommendation_trace_is_streamed_persisted_and_retrievable(tmp_path, monkeypatch):
+    settings = make_settings(tmp_path)
+    monkeypatch.setattr(router_module, "get_settings", lambda: settings)
+    install_fake_spec(
+        monkeypatch,
+        settings,
+        patch=SpecTurnPatch(
+            category="laptop",
+            budget=BudgetPatch(kind="max", max=10000),
+            use_cases=[
+                UseCaseRequirement(
+                    name="development", priority="primary", constraint="soft"
+                ),
+                UseCaseRequirement(name="gaming", priority="secondary", constraint="soft"),
+            ],
+            hard_constraints=[
+                AttributeConstraint(
+                    key="memory_gb", operator=">=", value=16, constraint="hard"
+                )
+            ],
+        ),
+    )
+
+    async def empty_context(settings, user_id, category):
+        return context_collectors.ContextFetchResult(status="empty", payload=[])
+
+    candidates = [
+        PlanCandidate(
+            sku="NB-XP14",
+            name="星河 Pro 14",
+            brand="华为",
+            category="laptop",
+            price=8299,
+            stock=28,
+            memory_gb=32,
+            memory_size="32GB",
+            weight_kg=1.38,
+            gpu="集成显卡 · Intel Arc",
+            cpu="Intel Core Ultra 7 155H",
+            storage="1TB SSD",
+            tags=["轻薄本", "开发"],
+        ),
+        PlanCandidate(
+            sku="NB-B26",
+            name="极光 Studio 16",
+            brand="联想",
+            category="laptop",
+            price=9199,
+            stock=12,
+            memory_gb=32,
+            memory_size="32GB",
+            weight_kg=1.95,
+            gpu="独显 · RTX 5070",
+            cpu="Intel Core Ultra 9 185H",
+            storage="1TB SSD",
+            tags=["全能本", "开发", "游戏"],
+        ),
+    ]
+
+    async def create_trace(*, plan, spec, settings, client=None):
+        now = "2026-12-30T00:00:00Z"
+        trace = RecommendationTrace(
+            run_id="rec_stream_test_0001",
+            plan_id=plan.plan_id,
+            conversation_id=plan.conversation_id,
+            user_id=plan.user_id,
+            spec_version=spec.version,
+            status="candidates_ready",
+            generated_arguments={"max_price": 10000, "min_memory_gb": 16},
+            validated_arguments={"max_price": 10000, "min_memory_gb": 16},
+            business_params={
+                "category": "laptop",
+                "max_price": 10000,
+                "min_memory_gb": 16,
+            },
+            raw_candidates=candidates,
+            eligible_candidates=candidates,
+            created_at=now,
+            updated_at=now,
+        )
+        trace = recommendation_repository.save_run(settings.session_db_path, trace)
+        return trace, candidates
+
+    async def fake_stream(
+        message, conversation_id, *, settings, user_id, spec, plan=None, candidates=None
+    ):
+        text = (
+            "**最终推荐**\n"
+            "1. [NB-XP14] 星河 Pro 14：轻便且 32GB，适合开发通勤。主要取舍：游戏性能一般。\n"
+            "2. [NB-B26] 极光 Studio 16：RTX 5070 兼顾游戏。主要取舍：更重。"
+        )
+        yield text[:30]
+        yield text[30:]
+        yield AgentRunResult(output=text, tools_used=[])
+
+    monkeypatch.setattr(context_collectors, "fetch_order_history", empty_context)
+    monkeypatch.setattr(context_collectors, "fetch_browsing_history", empty_context)
+    monkeypatch.setattr(context_collectors, "fetch_cart", empty_context)
+    monkeypatch.setattr(spec_recommendation, "create_recommendation_trace", create_trace)
+    monkeypatch.setattr(router_module, "stream_agent", fake_stream)
+    headers = {"X-User-Id": USER_A, "Accept": "text/event-stream"}
+    response = client.post(
+        "/api/v1/chat",
+        headers=headers,
+        json={"message": "帮我推荐一台一万元以内的笔记本，主要写代码，至少16GB内存"},
+    )
+    assert response.status_code == 200
+    plan_events = _event_payloads(response.text, "plan")
+    assert plan_events[0]["recommendation_trace"]["status"] == "candidates_ready"
+    final_plan = plan_events[-1]
+    trace = final_plan["recommendation_trace"]
+    assert trace["status"] == "completed"
+    assert trace["generated_arguments"] == {"max_price": 10000, "min_memory_gb": 16}
+    assert len(trace["raw_candidates"]) == 2
+    assert [item["sku"] for item in trace["final_recommendations"]] == ["NB-XP14", "NB-B26"]
+    assert "游戏性能一般" in trace["final_recommendations"][0]["tradeoffs"]
+
+    conversation_id = final_plan["conversation_id"]
+    stored = client.get(
+        f"/api/v1/conversations/{conversation_id}/recommendation-runs", headers=headers
+    )
+    assert stored.status_code == 200
+    assert stored.json()[0]["final_recommendations"][0]["sku"] == "NB-XP14"
+    detail = client.get(f"/api/v1/conversations/{conversation_id}", headers=headers).json()
+    assert detail["plan"]["recommendation_trace"]["raw_candidates"][0]["sku"] == "NB-XP14"

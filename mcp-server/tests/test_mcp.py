@@ -22,6 +22,8 @@ def test_tools_forward_only_allowed_paths_and_user_header():
         if request.url.path == "/api/v1/products":
             assert request.url.params["use_case"] == "游戏"
             assert request.url.params["brand"] == "极光"
+            assert request.url.params["min_memory_gb"] == "16"
+            assert request.url.params["max_weight_kg"] == "2.0"
             assert "min_price" not in request.url.params
             return httpx2.Response(200, json=[product])
         if request.url.path == "/api/v1/products/NB-B26":
@@ -71,7 +73,13 @@ def test_tools_forward_only_allowed_paths_and_user_header():
             assert (await client.call_tool("list_orders")).is_error
             assert not received
             result = await client.call_tool(
-                "search_products", {"use_case": "游戏", "brand": "极光"}
+                "search_products",
+                {
+                    "use_case": "游戏",
+                    "brand": "极光",
+                    "min_memory_gb": 16,
+                    "max_weight_kg": 2.0,
+                },
             )
             assert result.structured_content["result"] == [product]
             for tool in ("get_product_detail", "get_product_inventory"):

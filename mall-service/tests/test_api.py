@@ -14,7 +14,7 @@ def test_health_check() -> None:
     payload = response.json()
     assert payload["status"] == "ok"
     assert payload["service"] == "mall-service"
-    assert payload["product_count"] == 9
+    assert payload["product_count"] == 11
 
 
 def test_list_products() -> None:
@@ -22,21 +22,23 @@ def test_list_products() -> None:
 
     assert response.status_code == 200
     first = response.json()[0]
-    assert first["sku"] == "NB-B26"
-    assert first["name"] == "极光 Studio 16"
-    assert first["brand"] == "联想"
-    assert first["price"] == 9199
-    assert first["stock"] == 12
+    assert first["sku"] == "NB-XP14"
+    assert first["name"] == "星河 Pro 14"
+    assert first["brand"] == "华为"
+    assert first["price"] == 8299
+    assert first["stock"] == 28
     assert first["category"] == "laptop"
-    assert "RTX 5070 独显" in first["highlights"]
     assert "开发" in first["use_cases"]
     assert first["memory_gb"] == 32
-    assert "RTX 5070" in first["gpu"]
-    assert first["screen_inches"] == 16.0
-    assert first["battery_hours"] == 7.5
-    assert first["color"] == "深空灰"
+    assert "Intel Arc" in first["gpu"]
+    assert first["cpu"] == "Intel Core Ultra 7 155H"
+    assert first["storage"] == "1TB SSD"
+    assert first["screen_inches"] == 14.0
+    assert first["battery_hours"] == 12.0
+    assert first["color"] == "银色"
     assert first["memory_size"] == "32GB"
-    assert first["screen_size"] == "16英寸"
+    assert first["screen_size"] == "14英寸"
+    assert "轻薄本" in first["tags"]
 
 
 def test_filter_products() -> None:
@@ -45,7 +47,7 @@ def test_filter_products() -> None:
     )
 
     assert response.status_code == 200
-    assert [product["sku"] for product in response.json()] == ["NB-XP14", "NB-AIR13"]
+    assert [product["sku"] for product in response.json()] == ["NB-XP14", "NB-AIR14"]
 
 
 def test_filter_products_by_range_keyword_and_use_case() -> None:
@@ -61,13 +63,50 @@ def test_filter_products_by_range_keyword_and_use_case() -> None:
         "/api/v1/products", params={"brand": "联想", "category": "laptop"}
     )
 
-    assert [product["sku"] for product in price_response.json()] == ["NB-B26"]
+    assert [product["sku"] for product in price_response.json()] == ["NB-B26", "NB-RK16"]
     assert [product["sku"] for product in keyword_response.json()] == ["NB-B26"]
     assert [product["sku"] for product in use_case_response.json()] == [
         "NB-B26",
         "NB-FG15",
+        "NB-TQ16",
     ]
-    assert [product["sku"] for product in brand_response.json()] == ["NB-B26"]
+    assert [product["sku"] for product in brand_response.json()] == ["NB-B26", "NB-RK16"]
+
+
+def test_search_by_new_spec_filters_and_tags() -> None:
+    response = client.get(
+        "/api/v1/products",
+        params={
+            "category": "laptop",
+            "max_price": 10000,
+            "min_memory_gb": 16,
+        },
+    )
+    assert [item["sku"] for item in response.json()] == [
+        "NB-XP14",
+        "NB-B26",
+        "NB-FG15",
+        "NB-AIR14",
+        "NB-RK16",
+    ]
+
+    light = client.get(
+        "/api/v1/products",
+        params={"category": "laptop", "min_memory_gb": 32, "max_weight_kg": 1.5},
+    )
+    assert [item["sku"] for item in light.json()] == ["NB-XP14"]
+
+    tagged = client.get(
+        "/api/v1/products",
+        params=[("category", "laptop"), ("tags", "轻薄本"), ("tags", "开发")],
+    )
+    assert [item["sku"] for item in tagged.json()] == ["NB-XP14"]
+
+    none = client.get(
+        "/api/v1/products",
+        params={"category": "laptop", "max_price": 9000, "min_memory_gb": 64},
+    )
+    assert none.json() == []
 
 
 def test_categories_and_attributes_are_discoverable() -> None:

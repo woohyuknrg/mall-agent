@@ -73,7 +73,11 @@ def build_agent(
 {spec_json}
 """
     if plan is not None:
-        plan_json = json.dumps(plan.model_dump(mode="json"), ensure_ascii=False, indent=2)
+        plan_json = json.dumps(
+            plan.model_dump(mode="json", exclude={"recommendation_trace"}),
+            ensure_ascii=False,
+            indent=2,
+        )
         candidate_json = json.dumps(
             [item.model_dump(mode="json") for item in candidates or []],
             ensure_ascii=False,
@@ -92,6 +96,12 @@ def build_agent(
 2. 必须先说明首选，再给备选；说明命中的硬约束、软偏好排序依据和取舍。
 3. 每条推荐理由必须对应候选中的真实字段或用户已确认需求。
 4. 需要下单时只能对候选商品调用 prepare_order，仍须用户点击确认卡确认。
+5. 搜索参数未覆盖的硬约束、软偏好、使用场景、痛点和语义需求必须在本次筛选中继续发挥作用；软偏好变化时即使候选相同也要重新排序。
+6. 输出必须包含每个被推荐商品的真实 SKU 或准确商品名，建议格式：
+   **最终推荐**
+   1. **[SKU]** 商品名：推荐理由。主要取舍：...
+   2. **[SKU]** 商品名：...
+7. 推荐理由只能引用 SPEC 和候选商品真实属性，禁止编造配置、价格、优惠或库存。
 """
 
     product_tools = [get_product_detail, get_product_inventory]

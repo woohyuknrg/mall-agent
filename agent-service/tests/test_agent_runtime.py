@@ -271,7 +271,14 @@ def test_agent_prompt_and_search_tool_consume_saved_spec(tmp_path, monkeypatch):
     assert '"kind": "around"' in agent.instructions
     assert '"max": 105.0' in agent.instructions
     search = next(tool for tool in agent.tools if tool.name == "search_products")
-    assert set(search.params_json_schema["properties"]) == {"keyword", "use_case"}
+    assert set(search.params_json_schema["properties"]) == {
+        "max_price",
+        "min_memory_gb",
+        "max_weight_kg",
+        "keyword",
+        "tags",
+        "use_case",
+    }
 
     seen = []
     products = [
