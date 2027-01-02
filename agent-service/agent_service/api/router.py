@@ -19,12 +19,21 @@ from agent_service.models.chat import (
     ConversationListResponse,
     ConversationResponse,
     ConversationSummary,
+    PlanSpecUpdateRequest,
+    PlanStateResponse,
     RenameConversationRequest,
     ToolStep,
 )
-from agent_service.models.spec import ProcurementSpec
-from agent_service.repositories import conversation_repository, spec_repository
-from agent_service.services import spec_service
+from agent_service.models.plan import PlanChoice, PurchasePlan
+from agent_service.models.spec import (
+    AttributeConstraint,
+    BudgetPatch,
+    ProcurementSpec,
+    SpecTurnPatch,
+    UseCaseRequirement,
+)
+from agent_service.repositories import conversation_repository, plan_repository, spec_repository
+from agent_service.services import plan_engine, spec_service
 from agent_service.services.agent_runtime import (
     AgentRunResult,
     load_conversation_messages,
@@ -75,6 +84,7 @@ def _record_reply(
     message: str,
     result: AgentRunResult,
     spec: ProcurementSpec,
+    plan: PurchasePlan | None = None,
 ) -> ChatResponse:
     title = conversation_repository.record_turn(
         settings.session_db_path,
@@ -90,6 +100,7 @@ def _record_reply(
         tools_used=result.tools_used,
         model=settings.openai_model,
         spec=spec,
+        plan=plan,
     )
 
 
@@ -126,8 +137,35 @@ async def _stream_reply(
         yield _sse("error", {"detail": SPEC_ERROR})
         return
 
-    # The snapshot is committed before any recommendation or tool work begins.
     yield _sse("spec", spec.model_dump(mode="json"))
+    yield _sse("phase", {"phase": "planning"})
+    try:
+        advance = await plan_engine.advance_plan(
+            conversation_id=conversation_id,
+            user_id=user_id,
+            spec=spec,
+            settings=settings,
+        )
+    except plan_repository.PlanVersionConflictError as exc:
+        yield _sse("error", {"detail": str(exc)})
+        return
+    except Exception:
+        logger.exception("Plan advance failed for conversation %s", conversation_id)
+        yield _sse("error", {"detail": "采购计划执行失败，请稍后重试"})
+        return
+
+    yield _sse("plan", advance.plan.model_dump(mode="json"))
+    if advance.direct_reply is not None:
+        yield _sse("phase", {"phase": "generating"})
+        parts.append(advance.direct_reply)
+        yield _sse("delta", {"text": advance.direct_reply})
+        result = AgentRunResult(output=advance.direct_reply, tools_used=[])
+        reply = _record_reply(
+            settings, conversation_id, user_id, message, result, spec, advance.plan
+        )
+        yield _sse("done", reply.model_dump(exclude={"output"}))
+        return
+
     yield _sse("phase", {"phase": "generating"})
     try:
         async with aclosing(
@@ -137,6 +175,8 @@ async def _stream_reply(
                 user_id=user_id,
                 settings=settings,
                 spec=spec,
+                plan=advance.plan,
+                candidates=advance.candidates,
             )
         ) as stream:
             async for item in stream:
@@ -148,7 +188,22 @@ async def _stream_reply(
                     yield _sse("delta", {"text": item})
                     continue
 
-                reply = _record_reply(settings, conversation_id, user_id, message, item, spec)
+                completed_plan = plan_engine.complete_plan(
+                    plan=advance.plan,
+                    candidates=advance.candidates,
+                    output=item.output,
+                    settings=settings,
+                )
+                yield _sse("plan", completed_plan.model_dump(mode="json"))
+                reply = _record_reply(
+                    settings,
+                    conversation_id,
+                    user_id,
+                    message,
+                    item,
+                    spec,
+                    completed_plan,
+                )
                 # Tool turns may emit preliminary text outside the final answer.
                 exclude = {"output"} if "".join(parts) == reply.output else set()
                 yield _sse("done", reply.model_dump(exclude=exclude))
@@ -158,6 +213,16 @@ async def _stream_reply(
         yield _sse("error", {"detail": "会话不存在"})
     except Exception:
         logger.exception("Agent stream failed for conversation %s", conversation_id)
+        try:
+            failed_plan = plan_engine.fail_plan(
+                plan=advance.plan,
+                code="RECOMMENDATION_FAILED",
+                action="retry_recommendation",
+                settings=settings,
+            )
+            yield _sse("plan", failed_plan.model_dump(mode="json"))
+        except Exception:
+            logger.exception("Could not persist failed plan %s", advance.plan.plan_id)
         yield _sse("error", {"detail": MODEL_ERROR})
 
 
@@ -210,19 +275,54 @@ async def chat(
             message=request.message,
             settings=settings,
         )
+        advance = await plan_engine.advance_plan(
+            conversation_id=conversation_id,
+            user_id=user_id,
+            spec=spec,
+            settings=settings,
+        )
+        if advance.direct_reply is not None:
+            result = AgentRunResult(output=advance.direct_reply, tools_used=[])
+            return _record_reply(
+                settings,
+                conversation_id,
+                user_id,
+                request.message,
+                result,
+                spec,
+                advance.plan,
+            )
         result = await run_agent(
             request.message,
             conversation_id,
             user_id=user_id,
             settings=settings,
             spec=spec,
+            plan=advance.plan,
+            candidates=advance.candidates,
         )
-        return _record_reply(settings, conversation_id, user_id, request.message, result, spec)
+        completed_plan = plan_engine.complete_plan(
+            plan=advance.plan,
+            candidates=advance.candidates,
+            output=result.output,
+            settings=settings,
+        )
+        return _record_reply(
+            settings,
+            conversation_id,
+            user_id,
+            request.message,
+            result,
+            spec,
+            completed_plan,
+        )
     except conversation_repository.ConversationAccessError:
         raise HTTPException(status_code=404, detail="会话不存在") from None
     except spec_service.SpecExtractionError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     except spec_repository.SpecVersionConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except plan_repository.PlanVersionConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except Exception as exc:
         logger.exception("Agent run failed for conversation %s", conversation_id)
@@ -272,6 +372,11 @@ async def get_conversation(
             conversation_id,
             user_id,
         )
+        plan = plan_repository.get_latest_plan(
+            settings.session_db_path,
+            conversation_id,
+            user_id,
+        )
     except Exception as exc:
         logger.exception("Failed to load conversation %s", conversation_id)
         raise HTTPException(status_code=500, detail="读取会话历史失败") from exc
@@ -281,6 +386,7 @@ async def get_conversation(
         title=conversation.title,
         messages=messages,
         spec=spec,
+        plan=plan,
     )
 
 
@@ -321,6 +427,127 @@ def delete_conversation(conversation_id: ConversationId, user_id: UserId) -> Res
     if not deleted:
         raise HTTPException(status_code=404, detail="会话不存在")
     return Response(status_code=204)
+
+
+def _spec_patch_from_plan_changes(
+    current: ProcurementSpec, changes: PlanSpecUpdateRequest
+) -> SpecTurnPatch:
+    payload = changes.changes
+    updates: dict = {}
+    if payload.max_budget is not None:
+        if payload.max_budget <= 0:
+            raise HTTPException(400, "最高预算必须大于 0")
+        updates["budget"] = BudgetPatch(
+            kind="max",
+            max=payload.max_budget,
+            origin="confirmed",
+            source_text="用户通过需求面板修改预算",
+        )
+    if payload.min_memory_gb is not None:
+        existing = [
+            item for item in current.hard_constraints if item.key != "memory_gb"
+        ]
+        if payload.min_memory_gb > 0:
+            existing.append(
+                AttributeConstraint(
+                    key="memory_gb",
+                    operator=">=",
+                    value=payload.min_memory_gb,
+                    priority="high",
+                    constraint="hard",
+                    origin="confirmed",
+                    source_text="用户通过需求面板修改最低内存",
+                )
+            )
+        updates["hard_constraints"] = existing
+    if payload.use_cases is not None:
+        updates["use_cases"] = [
+            UseCaseRequirement(
+                name=name,
+                priority="primary" if index == 0 else "secondary",
+                constraint="soft",
+                origin="confirmed",
+                source_text="用户通过需求面板修改主要用途",
+            )
+            for index, name in enumerate(payload.use_cases)
+        ]
+    if not updates:
+        raise HTTPException(400, "没有可更新的采购需求字段")
+    return SpecTurnPatch(**updates)
+
+
+@api_router.get("/plans/{plan_id}", response_model=PlanStateResponse, tags=["plans"])
+def get_plan(plan_id: str, user_id: UserId) -> PlanStateResponse:
+    settings = get_settings()
+    plan = plan_repository.get_plan(settings.session_db_path, plan_id, user_id)
+    if plan is None:
+        raise HTTPException(404, "采购计划不存在")
+    spec = spec_repository.get_latest_spec(
+        settings.session_db_path, plan.conversation_id, user_id
+    )
+    if spec is None:
+        raise HTTPException(404, "采购 SPEC 不存在")
+    return PlanStateResponse(plan=plan, spec=spec)
+
+
+@api_router.patch("/plans/{plan_id}", response_model=PlanStateResponse, tags=["plans"])
+async def update_plan_requirements(
+    plan_id: str,
+    request: PlanSpecUpdateRequest,
+    user_id: UserId,
+) -> PlanStateResponse:
+    settings = get_settings()
+    plan = plan_repository.get_plan(settings.session_db_path, plan_id, user_id)
+    if plan is None:
+        raise HTTPException(404, "采购计划不存在")
+    if plan.version != request.base_plan_version:
+        raise HTTPException(409, "采购计划已更新，请刷新后再修改")
+    current = spec_repository.get_latest_spec(
+        settings.session_db_path, plan.conversation_id, user_id
+    )
+    if current is None:
+        raise HTTPException(404, "采购 SPEC 不存在")
+    if current.version != request.base_spec_version:
+        raise HTTPException(409, "采购需求已更新，请刷新后再修改")
+
+    patch = _spec_patch_from_plan_changes(current, request)
+    candidate = spec_service.apply_spec_patch(
+        current,
+        patch,
+        conversation_id=plan.conversation_id,
+        message="用户通过采购任务面板修改已确认需求",
+    )
+    saved = spec_repository.save_spec_snapshot(
+        settings.session_db_path,
+        user_id=user_id,
+        snapshot=candidate,
+        source_message="用户通过采购任务面板修改已确认需求",
+    )
+    advance = await plan_engine.advance_plan(
+        conversation_id=plan.conversation_id,
+        user_id=user_id,
+        spec=saved,
+        settings=settings,
+    )
+    if advance.ready_for_recommendation:
+        paused = advance.plan.model_copy(deep=True)
+        paused.status = "waiting_user"
+        for step in paused.steps:
+            if step.id == "step_06":
+                step.status = "pending"
+                step.updated_at = paused.updated_at
+        paused.choice = PlanChoice(
+            selected_action="await_recommendation",
+            allowed_actions=["recommend", "update_spec"],
+            reason="需求已更新并完成候选重算，等待用户发送继续推荐以生成新的推荐说明",
+        )
+        advance.plan = plan_repository.save_plan(
+            settings.session_db_path,
+            paused,
+            expected_version=paused.version,
+            event_type="plan_requirements_updated",
+        )
+    return PlanStateResponse(plan=advance.plan, spec=saved)
 
 
 @api_router.post("/orders/confirm", tags=["orders"])

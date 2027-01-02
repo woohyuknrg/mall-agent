@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -180,6 +180,56 @@ class AttributeConstraint(BaseModel):
         return self
 
 
+class SpecFact(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    value: Any = None
+    status: Literal["confirmed", "pending_confirmation", "unknown", "conflict"] = "unknown"
+    source: str = "system"
+    evidence: str = ""
+    updated_at: str
+
+
+class FactsPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    replacement_reason: str | None = Field(default=None, max_length=500)
+    pain_points: list[str] | None = None
+    old_device_model: str | None = Field(default=None, max_length=120)
+    old_device_specs: str | None = Field(default=None, max_length=300)
+    portability: Literal["daily_commute", "occasional", "stationary"] | None = None
+    evidence: str = Field(default="", max_length=500)
+
+
+class SpecGap(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    field: str
+    label: str
+    priority: Literal["P0", "P1", "P2"]
+    blocking: bool = True
+    resolution: Literal[
+        "ask_user",
+        "query_orders",
+        "query_browsing",
+        "query_cart",
+        "reuse_cache",
+        "model_infer_then_confirm",
+    ] = "ask_user"
+    reason: str = ""
+    question_hint: str = ""
+
+
+class SpecConflict(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    field: str
+    existing: Any = None
+    incoming: Any = None
+    status: Literal["open", "resolved_by_user"] = "open"
+    resolution: str = ""
+
+
 class SpecAttributeDraft(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -217,6 +267,7 @@ class SpecTurnPatch(BaseModel):
     use_cases: list[UseCaseRequirement] | None = None
     brand_preferences: BrandPreferencePatch | None = None
     attributes: list[SpecAttributeDraft] | None = None
+    facts: FactsPatch | None = None
     hard_constraints: list[AttributeConstraint] | None = None
     soft_preferences: list[AttributeConstraint] | None = None
 
@@ -234,6 +285,9 @@ class ProcurementSpec(BaseModel):
     use_cases: list[UseCaseRequirement] = Field(default_factory=list)
     brand_preferences: BrandPreference = Field(default_factory=BrandPreference)
     attributes: list[SpecAttribute] = Field(default_factory=list)
+    facts: dict[str, SpecFact] = Field(default_factory=dict)
+    gaps: list[SpecGap] = Field(default_factory=list)
+    conflicts: list[SpecConflict] = Field(default_factory=list)
     hard_constraints: list[AttributeConstraint] = Field(default_factory=list)
     soft_preferences: list[AttributeConstraint] = Field(default_factory=list)
     missing: list[str] = Field(default_factory=list)

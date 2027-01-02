@@ -1,3 +1,5 @@
+import uuid
+
 from fastapi.testclient import TestClient
 
 from mall_service.main import app
@@ -111,3 +113,33 @@ def test_get_product_not_found() -> None:
     response = client.get("/api/v1/products/UNKNOWN")
 
     assert response.status_code == 404
+
+
+def test_mock_order_history_browsing_and_cart_are_seeded_for_demo_user() -> None:
+    headers = {"X-User-Id": "demo-shopper-0001"}
+    orders = client.get("/api/v1/order-history", headers=headers, params={"category": "laptop"})
+    assert orders.status_code == 200
+    assert orders.json()[0]["history_id"] == "HIST-DEMO-0001"
+    assert orders.json()[0]["memory_size"] == "16GB"
+
+    browsing = client.get("/api/v1/browsing-history", headers=headers, params={"category": "laptop"})
+    assert browsing.status_code == 200
+    assert [item["sku"] for item in browsing.json()] == ["NB-XP14", "NB-B26"]
+
+    cart = client.get("/api/v1/cart", headers=headers, params={"category": "laptop"})
+    assert cart.status_code == 200
+    assert [(item["sku"], item["quantity"]) for item in cart.json()] == [("NB-XP14", 1)]
+
+
+def test_empty_user_can_add_cart_item_and_query_context() -> None:
+    headers = {"X-User-Id": f"empty-user-{uuid.uuid4().hex[:8]}"}
+    assert client.get("/api/v1/order-history", headers=headers).json() == []
+    assert client.get("/api/v1/browsing-history", headers=headers).json() == []
+    assert client.get("/api/v1/cart", headers=headers).json() == []
+
+    added = client.post("/api/v1/cart/items", headers=headers, json={"sku": "NB-B26", "quantity": 2})
+    assert added.status_code == 200
+    assert added.json()["sku"] == "NB-B26"
+    assert added.json()["quantity"] == 2
+    cart = client.get("/api/v1/cart", headers=headers, params={"category": "电脑"}).json()
+    assert len(cart) == 1 and cart[0]["memory_gb"] == 32

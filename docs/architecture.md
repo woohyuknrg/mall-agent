@@ -31,6 +31,7 @@ Web :3000 → agent-service :8001
 - 每轮回复前先通过商城类目接口和类目判定 Agent 确定 `phone` / `laptop` 等规范化类目，再按类目召回属性定义（如手机的 `color`、`memory_size`、`network`），最后由 SPEC 提取 Agent 采集并校验属性值。
 - SPEC 提取步骤合并“上一版快照 + 本轮消息 + 类目属性定义”，确定性计算预算区间（如“100 左右”得到 `[80, 105]`），保留所有召回属性并填入已采集值，写入 `procurement_spec_snapshots` 后才启动主 Agent 和商城工具。
 - 当前 SPEC 同时注入主 Agent 指令与工具上下文；`search_products` 强制应用类目、预算、品牌、采集属性和硬约束，并按场景与软偏好排序。
+- `PlanEngine` 在 SPEC 保存之后推进六步采购计划：查询订单/浏览/购物车并缓存、核对 SPEC、只追问阻塞缺口、筛选候选、校验推荐。信息不完整时 Plan 为 `waiting_user`，不调用商品搜索或主 Agent；推荐阶段主 Agent 只能使用 PlanEngine 校验后的候选。
 - `GET /api/v1/conversations/{conversation_id}` 返回持久化的用户/助手消息。
 - `GET /api/v1/conversations`、`PATCH`、`DELETE` 按 `X-User-Id` 隔离并管理会话元数据与消息。
 - 商品搜索、详情与库存查询通过配置选定的商城工具完成。
@@ -47,11 +48,11 @@ Web :3000 → agent-service :8001
 
 1. 用户在 `/chat` 输入消息，Next.js Route Handler 将其转发给 `agent-service`。
 2. `agent-service` 读取该会话最新 SPEC 快照，先从商城类目接口确定类目并召回类目属性定义，再调用 SPEC 提取 Agent 生成本轮增量补丁；服务端完成属性枚举校验、版本递增和“左右”价格区间计算，并把不可变快照提交到 SQLite。类目未确定时搜索工具不会返回跨类目商品；提取或保存失败时本轮停止，不进入推荐或工具调用。
-3. 保存成功后，SSE 发送 `spec` 快照，右侧面板以预算、使用场景、品牌偏好、硬约束和软偏好展示。主 Agent 使用当前快照作为指令与工具上下文，通过 `search_products` 强制过滤和排序候选，再按需读取详情与库存。
-4. 工具按 `mall.transport` 使用 MCP 或 HTTP 调用 `mall-service`；MCP 模式下搜索仍由本地 SPEC 包装器控制，避免模型生成参数放宽已确认约束。
+3. 保存成功后，SSE 发送 `spec` 快照，再由 PlanEngine 查询或复用历史订单、浏览和购物车上下文，生成 Gaps/Checkpoints 并决定下一步。SSE 的 `plan` 事件同步采购目标、六步状态、信息缺口、上下文来源、候选和推荐结果。
+4. 信息不足时 Plan 进入 `waiting_user`，服务端直接生成追问并跳过主 Agent。信息齐全后 PlanEngine 优先复用购物车候选，必要时调用商城搜索，确定性过滤排序后才交给主 Agent 生成推荐说明；此阶段不再向模型开放商品搜索工具。
 5. `Runner.run_streamed` 产生工具事件与文本增量。FastAPI 通过 SSE 的 `step`、`delta` 事件发送执行状态和回复片段；Next.js 透传响应流，浏览器逐段更新同一条消息。
 6. Agents SDK 保存消息，服务端更新会话摘要后发送携带当前 SPEC 的 `done`。浏览器保存 `conversation_id`、完整界面消息与 SPEC 展示状态，用户继续提问时携带相同 ID。
-7. 历史列表按匿名用户 ID 查询；切换会话读取该会话最新 SPEC。重命名更新 SQLite 元数据，删除同时清理元数据、Agents SDK 消息与 SPEC 快照。
+7. 历史列表按匿名用户 ID 查询；切换会话读取该会话最新 SPEC 和 Plan。用户可在采购任务面板修改预算、最低内存和用途，`PATCH /api/v1/plans/{plan_id}` 会生成新 SPEC 快照并按指纹失效下游步骤。重命名更新 SQLite 元数据，删除同时清理元数据、Agents SDK 消息、SPEC 快照、Plan 与上下文缓存。
 8. `/status` 独立探测各服务，不依赖 Agent Run 是否发生。
 
 ## 配置
@@ -75,6 +76,7 @@ Web :3000 → agent-service :8001
 - 教学 Demo 的前端静态场景与真实 Agent Runtime 是两个层次：演示数据继续明确标注为 Mock，服务状态则反映本地进程的真实结果。
 - Tool 调用使用独立业务服务，避免把商城数据访问、模型编排和页面渲染揉成一个进程。
 - 多轮上下文由 Agents SDK 的 `SQLiteSession` 持久化；每轮采购 SPEC 以版本化快照保存在同一 SQLite 的 `procurement_spec_snapshots` 表，默认数据库位于 `agent-service/data/`，不提交到版本库。
+- 采购 Plan 保存在 `purchase_plans`，状态事件保存在 `purchase_plan_events`，历史订单/浏览/购物车和候选查询结果按 `cache_key` 保存在 `plan_context_cache`。Plan 的步骤记录 `input_fingerprint`，用于软偏好变更复用候选、硬约束变更重新搜索以及跨轮恢复。
 - 本机匿名用户 ID 提供数据隔离边界，但不替代生产环境的身份认证与授权。
 - 自检只声明被实际请求验证的结果，不根据配置文件推断服务在线。
 

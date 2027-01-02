@@ -15,6 +15,7 @@ from agent_service.models.category import (
     CategorySummary,
 )
 from agent_service.models.chat import ToolStep
+from agent_service.models.plan import PlanCandidate, PurchasePlan
 from agent_service.models.spec import (
     BrandPreferencePatch,
     BudgetPatch,
@@ -23,7 +24,7 @@ from agent_service.models.spec import (
     UseCaseRequirement,
 )
 from agent_service.repositories import spec_repository
-from agent_service.services import category_service, spec_service
+from agent_service.services import category_service, context_collectors, plan_engine, spec_service
 from agent_service.services.agent_runtime import AgentRunResult
 
 client = TestClient(app)
@@ -119,12 +120,63 @@ def install_fake_spec(monkeypatch, settings, patch: SpecTurnPatch | None = None)
     monkeypatch.setattr(spec_service, "extract_spec_patch", fake_extract)
 
 
+def install_fake_plan(monkeypatch) -> None:
+    async def fake_advance(*, conversation_id, user_id, spec, settings):
+        now = "2026-12-30T00:00:00Z"
+        plan = PurchasePlan(
+            plan_id="purchase_plan_test_0001",
+            conversation_id=conversation_id,
+            user_id=user_id,
+            status="running",
+            version=1,
+            goal="测试采购目标",
+            category=spec.category,
+            spec_version=spec.version,
+            created_at=now,
+            updated_at=now,
+        )
+        candidate = PlanCandidate(
+            sku="NB-XP14",
+            name="星河 Pro 14",
+            brand="华为",
+            category="laptop",
+            price=7599,
+            stock=28,
+            memory_gb=32,
+            sources=["search"],
+        )
+        return plan_engine.PlanAdvanceResult(
+            plan=plan,
+            spec=spec,
+            candidates=[candidate],
+            ready_for_recommendation=True,
+        )
+
+    def fake_complete(*, plan, candidates, output, settings):
+        return plan.model_copy(update={"status": "completed", "version": plan.version + 1})
+
+    def fake_fail(*, plan, code, action, settings):
+        return plan.model_copy(update={"status": "failed"})
+
+    monkeypatch.setattr(plan_engine, "advance_plan", fake_advance)
+    monkeypatch.setattr(plan_engine, "complete_plan", fake_complete)
+    monkeypatch.setattr(plan_engine, "fail_plan", fake_fail)
+
+
 def install_fake_agent(monkeypatch, settings) -> list[str]:
     calls: list[str] = []
     install_fake_spec(monkeypatch, settings)
+    install_fake_plan(monkeypatch)
 
     async def fake_run_agent(
-        message: str, conversation_id: str, *, settings, user_id, spec=None
+        message: str,
+        conversation_id: str,
+        *,
+        settings,
+        user_id,
+        spec=None,
+        plan=None,
+        candidates=None,
     ):
         assert spec is not None
         calls.append(conversation_id)
@@ -175,10 +227,14 @@ def test_sse_chat_sends_deltas_and_records_owned_turn(tmp_path: Path, monkeypatc
     settings = make_settings(tmp_path)
     monkeypatch.setattr(router_module, "get_settings", lambda: settings)
     install_fake_spec(monkeypatch, settings)
+    install_fake_plan(monkeypatch)
 
-    async def fake_stream(message, conversation_id, *, settings, user_id, spec):
+    async def fake_stream(
+        message, conversation_id, *, settings, user_id, spec, plan=None, candidates=None
+    ):
         assert spec.version == 1
         assert spec.budget.kind == "unspecified"
+        assert plan is not None and candidates
         yield ToolStep(id=1, tool="search_products", status="running", text="正在筛选商品")
         yield ToolStep(id=1, tool="search_products", status="completed", text="找到 2 款商品")
         yield "预算\n"
@@ -190,35 +246,22 @@ def test_sse_chat_sends_deltas_and_records_owned_turn(tmp_path: Path, monkeypatc
     response = client.post("/api/v1/chat", headers=headers, json={"message": "挑电脑"})
     assert response.headers["content-type"].startswith("text/event-stream")
     assert response.headers["x-accel-buffering"] == "no"
-    (
-        opened,
-        extracting,
-        spec_event,
-        generating,
-        started,
-        finished,
-        first,
-        second,
-        done,
-        end,
-    ) = response.text.split("\n\n")
-    assert opened == ": connected"
-    assert json.loads(extracting.removeprefix("event: phase\ndata: ")) == {
-        "phase": "extracting_spec"
-    }
-    assert json.loads(spec_event.removeprefix("event: spec\ndata: "))["version"] == 1
-    assert json.loads(generating.removeprefix("event: phase\ndata: ")) == {
-        "phase": "generating"
-    }
-    assert json.loads(started.removeprefix("event: step\ndata: "))["status"] == "running"
-    assert json.loads(finished.removeprefix("event: step\ndata: "))["status"] == "completed"
-    assert end == ""
-    assert json.loads(first.removeprefix("event: delta\ndata: ")) == {"text": "预算\n"}
-    assert json.loads(second.removeprefix("event: delta\ndata: ")) == {"text": "多少？"}
-    reply = json.loads(done.removeprefix("event: done\ndata: "))
+    assert response.text.startswith(": connected\n\n")
+    assert _event_payloads(response.text, "spec")[0]["version"] == 1
+    assert len(_event_payloads(response.text, "plan")) == 2
+    assert _event_payloads(response.text, "phase") == [
+        {"phase": "extracting_spec"},
+        {"phase": "planning"},
+        {"phase": "generating"},
+    ]
+    steps = _event_payloads(response.text, "step")
+    assert [item["status"] for item in steps] == ["running", "completed"]
+    assert [item["text"] for item in _event_payloads(response.text, "delta")] == ["预算\n", "多少？"]
+    reply = _event_payloads(response.text, "done")[0]
     assert reply["title"] == "挑电脑"
     assert reply["tools_used"] == ["search_products"]
     assert reply["spec"]["version"] == 1
+    assert reply["plan"]["status"] == "completed"
     assert "output" not in reply
     history = client.get("/api/v1/conversations", headers=headers).json()["conversations"]
     assert history[0]["preview"] == "预算 多少？"
@@ -237,8 +280,11 @@ def test_sse_chat_failure_never_emits_done_or_saves_partial_preview(tmp_path, mo
     settings = make_settings(tmp_path)
     monkeypatch.setattr(router_module, "get_settings", lambda: settings)
     install_fake_spec(monkeypatch, settings)
+    install_fake_plan(monkeypatch)
 
-    async def failing_stream(message, conversation_id, *, settings, user_id, spec):
+    async def failing_stream(
+        message, conversation_id, *, settings, user_id, spec, plan=None, candidates=None
+    ):
         yield "查询中"
         raise RuntimeError("private upstream details")
 
@@ -456,6 +502,7 @@ def test_each_turn_persists_versioned_spec_before_agent_runs(tmp_path, monkeypat
     settings = make_settings(tmp_path)
     monkeypatch.setattr(router_module, "get_settings", lambda: settings)
     install_fake_spec(monkeypatch, settings, patch=SpecTurnPatch(category="laptop"))
+    install_fake_plan(monkeypatch)
 
     async def fake_extract(
         previous, message: str, current_settings, *, category=None, category_attributes=None
@@ -487,7 +534,9 @@ def test_each_turn_persists_versioned_spec_before_agent_runs(tmp_path, monkeypat
 
     seen: list = []
 
-    async def fake_stream(message, conversation_id, *, settings, user_id, spec):
+    async def fake_stream(
+        message, conversation_id, *, settings, user_id, spec, plan=None, candidates=None
+    ):
         snapshots = spec_repository.list_spec_snapshots(
             settings.session_db_path, conversation_id, user_id
         )
@@ -546,6 +595,7 @@ def test_spec_extraction_failure_stops_before_recommendation(tmp_path, monkeypat
     settings = make_settings(tmp_path)
     monkeypatch.setattr(router_module, "get_settings", lambda: settings)
     install_fake_spec(monkeypatch, settings)
+    install_fake_plan(monkeypatch)
     stream_called = False
 
     async def fail_extract(
@@ -579,6 +629,7 @@ def test_phone_turn_emits_spec_with_recalled_attribute_values(tmp_path, monkeypa
     settings = make_settings(tmp_path)
     monkeypatch.setattr(router_module, "get_settings", lambda: settings)
     install_fake_spec(monkeypatch, settings)
+    install_fake_plan(monkeypatch)
     captured: dict[str, object] = {}
 
     async def phone_extract(
@@ -601,7 +652,9 @@ def test_phone_turn_emits_spec_with_recalled_attribute_values(tmp_path, monkeypa
             ],
         )
 
-    async def fake_stream(message, conversation_id, *, settings, user_id, spec):
+    async def fake_stream(
+        message, conversation_id, *, settings, user_id, spec, plan=None, candidates=None
+    ):
         assert spec.category == "phone"
         assert [item.key for item in spec.attributes] == ["color", "memory_size"]
         assert spec.attributes[0].value == "土豪金"
@@ -632,3 +685,105 @@ def test_phone_turn_emits_spec_with_recalled_attribute_values(tmp_path, monkeypa
         f"/api/v1/conversations/{spec['conversation_id']}", headers=headers
     ).json()
     assert detail["spec"]["attributes"][0]["value"] == "土豪金"
+
+
+def test_real_plan_waits_for_requirements_then_accepts_panel_edits(tmp_path, monkeypatch):
+    settings = make_settings(tmp_path)
+    monkeypatch.setattr(router_module, "get_settings", lambda: settings)
+    install_fake_spec(
+        monkeypatch,
+        settings,
+        patch=SpecTurnPatch(
+            category="laptop", budget=BudgetPatch(kind="max", max=8000)
+        ),
+    )
+    calls = {"orders": 0, "browsing": 0, "cart": 0, "catalog": 0}
+
+    async def orders(settings, user_id, category):
+        calls["orders"] += 1
+        return context_collectors.ContextFetchResult(status="empty", payload=[])
+
+    async def browsing(settings, user_id, category):
+        calls["browsing"] += 1
+        return context_collectors.ContextFetchResult(status="empty", payload=[])
+
+    async def cart(settings, user_id, category):
+        calls["cart"] += 1
+        return context_collectors.ContextFetchResult(status="empty", payload=[])
+
+    async def catalog(spec, current_settings):
+        calls["catalog"] += 1
+        return [
+            {
+                "sku": "NB-XP14",
+                "name": "星河 Pro 14",
+                "brand": "华为",
+                "category": "laptop",
+                "price": 7599,
+                "stock": 28,
+                "color": "银色",
+                "memory_size": "32GB",
+                "memory_gb": 32,
+                "gpu": "集显 · Intel Arc",
+                "weight_kg": 1.38,
+                "battery_hours": 12.0,
+                "use_cases": ["开发", "办公", "通勤"],
+                "highlights": [],
+            }
+        ]
+
+    stream_called = False
+
+    async def unexpected_stream(*args, **kwargs):
+        nonlocal stream_called
+        stream_called = True
+        yield AgentRunResult(output="不应调用", tools_used=[])
+
+    monkeypatch.setattr(context_collectors, "fetch_order_history", orders)
+    monkeypatch.setattr(context_collectors, "fetch_browsing_history", browsing)
+    monkeypatch.setattr(context_collectors, "fetch_cart", cart)
+    monkeypatch.setattr(plan_engine, "_fetch_catalog_products", catalog)
+    monkeypatch.setattr(router_module, "stream_agent", unexpected_stream)
+    headers = {"X-User-Id": USER_A, "Accept": "text/event-stream"}
+
+    response = client.post(
+        "/api/v1/chat",
+        headers=headers,
+        json={"message": "我想买一台电脑，预算8000元。"},
+    )
+    assert response.status_code == 200
+    plan_payload = _event_payloads(response.text, "plan")[0]
+    assert plan_payload["status"] == "waiting_user"
+    assert plan_payload["current_step"] == "step_04"
+    assert any(item["field"] == "purchase_purpose" for item in plan_payload["questions"])
+    assert "主要用电脑做什么" in _event_payloads(response.text, "delta")[0]["text"]
+    assert not stream_called
+    assert calls == {"orders": 1, "browsing": 1, "cart": 1, "catalog": 0}
+    conversation_id = plan_payload["conversation_id"]
+    detail = client.get(f"/api/v1/conversations/{conversation_id}", headers=headers).json()
+    assert detail["plan"]["plan_id"] == plan_payload["plan_id"]
+    assert detail["spec"]["budget"]["max"] == 8000
+
+    edit = client.patch(
+        f"/api/v1/plans/{plan_payload['plan_id']}",
+        headers={"X-User-Id": USER_A},
+        json={
+            "base_plan_version": plan_payload["version"],
+            "base_spec_version": detail["spec"]["version"],
+            "changes": {
+                "max_budget": 10000,
+                "min_memory_gb": 32,
+                "use_cases": ["development"],
+            },
+        },
+    )
+    assert edit.status_code == 200
+    edited = edit.json()
+    assert edited["spec"]["version"] == detail["spec"]["version"] + 1
+    assert edited["spec"]["budget"]["max"] == 10000
+    assert edited["spec"]["hard_constraints"][0]["value"] == 32
+    assert edited["spec"]["use_cases"][0]["name"] == "development"
+    assert edited["plan"]["status"] == "waiting_user"
+    assert edited["plan"]["questions"] == []
+    assert [item["sku"] for item in edited["plan"]["candidates"]] == ["NB-XP14"]
+    assert calls == {"orders": 1, "browsing": 1, "cart": 1, "catalog": 1}

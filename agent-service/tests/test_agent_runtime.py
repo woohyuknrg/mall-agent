@@ -10,6 +10,7 @@ from agents.memory import SQLiteSession
 from openai.types.responses import ResponseTextDeltaEvent
 
 from agent_service.core.config import load_settings
+from agent_service.models.plan import PlanCandidate, PurchasePlan
 from agent_service.models.spec import BudgetPatch, SpecTurnPatch
 from agent_service.services import agent_runtime
 from agent_service.services.spec_service import apply_spec_patch
@@ -321,3 +322,44 @@ def test_agent_prompt_and_search_tool_consume_saved_spec(tmp_path, monkeypatch):
     )
     assert asyncio.run(search.on_invoke_tool(missing_ctx, "{}")) == "[]"
     assert len(seen) == 1
+
+
+def test_plan_recommendation_agent_only_receives_validated_candidates(tmp_path):
+    settings = runtime_settings(tmp_path)
+    spec = apply_spec_patch(
+        None,
+        SpecTurnPatch(category="laptop", budget=BudgetPatch(kind="max", max=8000)),
+        conversation_id="conv-plan-agent-0001",
+        message="8000以内电脑",
+    )
+    now = "2026-12-30T00:00:00Z"
+    plan = PurchasePlan(
+        plan_id="purchase_plan_agent_0001",
+        conversation_id="conv-plan-agent-0001",
+        user_id="user-001",
+        status="running",
+        goal="8000以内电脑",
+        category="laptop",
+        spec_version=1,
+        created_at=now,
+        updated_at=now,
+    )
+    candidate = PlanCandidate(
+        sku="NB-XP14",
+        name="星河 Pro 14",
+        brand="华为",
+        category="laptop",
+        price=7599,
+        stock=20,
+        memory_gb=32,
+        sources=["search"],
+    )
+
+    agent = agent_runtime.build_agent(
+        settings, spec=spec, plan=plan, candidates=[candidate]
+    )
+
+    assert [tool.name for tool in agent.tools] == ["prepare_order"]
+    assert agent.mcp_servers == []
+    assert "只能从这些商品中推荐" in agent.instructions
+    assert "NB-XP14" in agent.instructions

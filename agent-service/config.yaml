@@ -20,3 +20,5 @@ runtime:
   max_turns: 8
   session_db_path: data/conversations.sqlite3
   tracing_enabled: false
+  plan_context_ttl_seconds: 300
+  plan_candidate_ttl_seconds: 60

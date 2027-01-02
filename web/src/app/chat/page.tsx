@@ -7,7 +7,6 @@ import {
   Bot,
   CheckCircle2,
   CircleAlert,
-  Database,
   History,
   LoaderCircle,
   MessageCircle,
@@ -30,6 +29,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { OrderCard } from "@/components/chat/order-card";
+import { PurchasePlanPanel } from "@/components/chat/purchase-plan-panel";
 import { ProcurementSpecPanel } from "@/components/chat/procurement-spec-panel";
 import { USER_STORAGE_KEY, useOrders } from "@/lib/orders";
 import {
@@ -47,6 +47,12 @@ import {
   isProcurementSpec,
   type ProcurementSpec,
 } from "@/lib/procurement-spec";
+import {
+  isPurchasePlan,
+  type PlanSpecChanges,
+  type PlanStateResponse,
+  type PurchasePlan,
+} from "@/lib/plan";
 import { cn } from "@/lib/utils";
 
 const STORAGE_KEY = "mall-agent.chat.v1";
@@ -82,12 +88,14 @@ interface ConversationDetailResponse {
   title: string;
   messages: Array<Omit<UiMessage, "id">>;
   spec?: ProcurementSpec | null;
+  plan?: PurchasePlan | null;
 }
 
 interface StoredChat {
   conversationId: string | null;
   messages: UiMessage[];
   spec?: ProcurementSpec | null;
+  plan?: PurchasePlan | null;
 }
 
 const suggestions = [
@@ -323,6 +331,7 @@ export default function ChatPage() {
   const [messages, setMessages] = useState<UiMessage[]>([]);
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [spec, setSpec] = useState<ProcurementSpec | null>(null);
+  const [plan, setPlan] = useState<PurchasePlan | null>(null);
   const [replyPhase, setReplyPhase] = useState<ReplyPhase | null>(null);
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
@@ -444,6 +453,9 @@ export default function ChatPage() {
         if (isProcurementSpec(stored.spec)) {
           setSpec(stored.spec);
         }
+        if (isPurchasePlan(stored.plan)) {
+          setPlan(stored.plan);
+        }
       }
     } catch {
       window.localStorage.removeItem(STORAGE_KEY);
@@ -458,9 +470,9 @@ export default function ChatPage() {
       window.localStorage.removeItem(STORAGE_KEY);
       return;
     }
-    const state: StoredChat = { conversationId, messages, spec };
+    const state: StoredChat = { conversationId, messages, spec, plan };
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-  }, [conversationId, hydrated, messages, sending, spec]);
+  }, [conversationId, hydrated, messages, plan, sending, spec]);
 
   useEffect(() => {
     if (!hydrated || !userId || !conversationId || spec || sending) return;
@@ -476,6 +488,7 @@ export default function ChatPage() {
         if (!response.ok) return;
         const payload = (await response.json()) as Partial<ConversationDetailResponse>;
         if (!cancelled && isProcurementSpec(payload.spec)) setSpec(payload.spec);
+        if (!cancelled && isPurchasePlan(payload.plan)) setPlan(payload.plan);
       } catch {
         // The chat can still continue; the next turn will emit a fresh SPEC snapshot.
       }
@@ -522,6 +535,7 @@ export default function ChatPage() {
     setConversationId(null);
     setCurrentTitle(null);
     setSpec(null);
+    setPlan(null);
     setReplyPhase(null);
     setMessages([]);
     setDraft("");
@@ -581,18 +595,20 @@ export default function ChatPage() {
         throw new Error(await readErrorDetail(response));
       }
 
-      const payload = await readChatStream(response, (content, steps, nextSpec, nextPhase) => {
+      const payload = await readChatStream(response, (content, steps, nextSpec, nextPhase, nextPlan) => {
         setStreamingReply({ id: replyId, role: "assistant", content, steps });
         setReplyPhase(nextPhase);
         if (nextSpec) {
           setSpec(nextSpec);
           setConversationId((current) => current ?? nextSpec.conversation_id);
         }
+        if (nextPlan) setPlan(nextPlan);
       });
 
       setConversationId(payload.conversation_id);
       setCurrentTitle(payload.title);
       if (payload.spec) setSpec(payload.spec);
+      if (payload.plan) setPlan(payload.plan);
       setMessages((current) => [
         ...current,
         {
@@ -646,6 +662,7 @@ export default function ChatPage() {
       setConversationId(conversation.conversation_id);
       setCurrentTitle(payload.title ?? conversation.title);
       setSpec(isProcurementSpec(payload.spec) ? payload.spec : null);
+      setPlan(isPurchasePlan(payload.plan) ? payload.plan : null);
       setReplyPhase(null);
       setMessages(
         payload.messages.map((message) => ({
@@ -707,12 +724,36 @@ export default function ChatPage() {
       setConversationId(null);
       setCurrentTitle(null);
       setSpec(null);
+      setPlan(null);
       setReplyPhase(null);
       setMessages([]);
       setDraft("");
       setError(null);
       window.localStorage.removeItem(STORAGE_KEY);
     }
+  };
+
+  const updatePlanRequirements = async (changes: PlanSpecChanges) => {
+    if (!userId || !plan || !spec) throw new Error("采购计划尚未准备好");
+    const response = await fetch(`/api/agent/plans/${encodeURIComponent(plan.plan_id)}`, {
+      method: "PATCH",
+      headers: {
+        "content-type": "application/json",
+        "x-user-id": userId,
+      },
+      body: JSON.stringify({
+        base_plan_version: plan.version,
+        base_spec_version: spec.version,
+        changes,
+      }),
+    });
+    if (!response.ok) throw new Error(await readErrorDetail(response));
+    const payload = (await response.json()) as PlanStateResponse;
+    if (!isPurchasePlan(payload.plan) || !isProcurementSpec(payload.spec)) {
+      throw new Error("采购计划返回格式不正确");
+    }
+    setPlan(payload.plan);
+    setSpec(payload.spec);
   };
 
   const statusBadge =
@@ -976,6 +1017,12 @@ export default function ChatPage() {
 
         <aside className="hidden min-h-0 w-[304px] shrink-0 overflow-y-auto border-l border-[var(--line)] bg-[#f4f2ec] p-4 xl:block">
           <div className="space-y-3">
+            <PurchasePlanPanel
+              plan={plan}
+              spec={spec}
+              extracting={sending && (replyPhase === "extracting_spec" || replyPhase === "planning")}
+              onUpdate={updatePlanRequirements}
+            />
             <ProcurementSpecPanel
               spec={spec}
               extracting={sending && replyPhase === "extracting_spec"}
@@ -1062,39 +1109,6 @@ export default function ChatPage() {
                 />
                 重新检测
               </Button>
-            </section>
-
-            <section className="panel p-3.5">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-[11px] font-semibold text-[var(--ink)]">
-                  <Database className="size-3.5 text-[var(--teal)]" />
-                  导购工作流
-                </div>
-                <span className="text-[9px] text-[var(--faint)]">5 步</span>
-              </div>
-              <ol className="mt-3 space-y-2.5">
-                {[
-                  ["保存采购 SPEC", "预算、场景与品牌偏好"],
-                  ["按 SPEC 检索", "硬约束过滤并排序候选"],
-                  ["读取商品详情", "核对卖点与完整参数"],
-                  ["核对库存", "确认模拟 SKU 可供应"],
-                  ["给出建议", "按 SPEC 说明排序与取舍"],
-                ].map(([title, detail], index) => (
-                  <li key={title} className="flex items-start gap-2.5">
-                    <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-[var(--violet-wash)] text-[9px] font-semibold text-[var(--violet-strong)] data-number">
-                      {index + 1}
-                    </span>
-                    <span className="min-w-0">
-                      <span className="block text-[10.5px] font-medium text-[var(--ink)]">
-                        {title}
-                      </span>
-                      <span className="mt-0.5 block text-[9.5px] text-[var(--muted-foreground)]">
-                        {detail}
-                      </span>
-                    </span>
-                  </li>
-                ))}
-              </ol>
             </section>
 
             <section className="panel p-3.5">

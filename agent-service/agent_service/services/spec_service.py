@@ -27,6 +27,7 @@ from agent_service.models.spec import (
     ProcurementSpec,
     SpecAttribute,
     SpecAttributeDraft,
+    SpecFact,
     SpecTurnPatch,
     UseCaseRequirement,
 )
@@ -72,6 +73,12 @@ _EXTRACTOR_GUIDE = """
   * value 必须遵守定义：enum 必须原样使用 options 中的值，number 输出数字，text 输出文本。
   * 用户明确指定“要/选/必须/只要某个值”时 constraint=hard；说“喜欢/最好/优先/尽量”时 constraint=soft。
   * 本轮没有类目或没有召回属性定义时，attributes 必须为 null。
+- facts：只有本轮明确提到采购背景、换机原因、痛点、旧设备或便携需求时才填写，否则 null。
+  * replacement_reason：换机原因，例如“内存不足”“运行速度慢”。
+  * pain_points：当前使用痛点数组，例如 ["多个 Docker 容器导致内存不足"]。
+  * old_device_model / old_device_specs：用户主动说出的旧设备信息；历史订单事实由系统写入，模型不得编造。
+  * portability：用户明确说每天随身通勤写 daily_commute，偶尔携带写 occasional，基本固定使用写 stationary。
+  * evidence 填本轮用户原话片段。
 - hard_constraints / soft_preferences：只有本轮提到或修改商品属性要求时才填写对应完整列表，否则 null。
   支持 key：memory_gb、gpu、screen_inches、weight_kg、battery_hours。
   * 明确“必须/不低于/不超过/只要”是 hard；说“最好/优先/尽量”是 soft。
@@ -462,6 +469,39 @@ def apply_spec_patch(
             for item in patch.soft_preferences
         ]
 
+    updated_at = _utc_now()
+    facts = dict(previous.facts) if previous and not category_changed else {}
+    if patch.use_cases is not None:
+        if use_cases:
+            facts["purchase_purpose"] = SpecFact(
+                value=[item.name for item in use_cases],
+                status="confirmed",
+                source="user_current",
+                evidence="、".join(item.source_text for item in use_cases if item.source_text)[:500]
+                or message[:500],
+                updated_at=updated_at,
+            )
+        else:
+            facts.pop("purchase_purpose", None)
+    if patch.facts is not None:
+        evidence = _source_text(patch.facts.evidence, message)
+        for field_name in (
+            "replacement_reason",
+            "pain_points",
+            "old_device_model",
+            "old_device_specs",
+            "portability",
+        ):
+            value = getattr(patch.facts, field_name)
+            if value is not None:
+                facts[field_name] = SpecFact(
+                    value=value,
+                    status="confirmed",
+                    source="user_current",
+                    evidence=evidence,
+                    updated_at=updated_at,
+                )
+
     return ProcurementSpec(
         spec_id=spec_id,
         conversation_id=conversation_id,
@@ -473,10 +513,13 @@ def apply_spec_patch(
         use_cases=use_cases,
         brand_preferences=brand,
         attributes=attributes,
+        facts=facts,
+        gaps=[],
+        conflicts=list(previous.conflicts) if previous and not category_changed else [],
         hard_constraints=hard_constraints,
         soft_preferences=soft_constraints,
         missing=_missing_keys(category, budget, use_cases, brand),
-        updated_at=_utc_now(),
+        updated_at=updated_at,
     )
 
 

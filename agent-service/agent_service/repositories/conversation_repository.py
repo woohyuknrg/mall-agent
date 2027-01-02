@@ -261,6 +261,29 @@ def delete_conversation(db_path: Path, conversation_id: str, user_id: str) -> bo
                 "DELETE FROM procurement_spec_snapshots WHERE conversation_id = ? AND user_id = ?",
                 (conversation_id, user_id),
             )
+        if _table_exists(connection, "purchase_plans"):
+            plan_ids = [
+                row["plan_id"]
+                for row in connection.execute(
+                    "SELECT plan_id FROM purchase_plans WHERE conversation_id = ? AND user_id = ?",
+                    (conversation_id, user_id),
+                ).fetchall()
+            ]
+            if _table_exists(connection, "plan_context_cache"):
+                for plan_id in plan_ids:
+                    connection.execute(
+                        "DELETE FROM plan_context_cache WHERE plan_id = ? AND user_id = ?",
+                        (plan_id, user_id),
+                    )
+            connection.execute(
+                "DELETE FROM purchase_plans WHERE conversation_id = ? AND user_id = ?",
+                (conversation_id, user_id),
+            )
+        if _table_exists(connection, "purchase_plan_events"):
+            connection.execute(
+                """DELETE FROM purchase_plan_events WHERE plan_id NOT IN
+                   (SELECT plan_id FROM purchase_plans)"""
+            )
         connection.execute(
             f"DELETE FROM {META_TABLE} WHERE conversation_id = ? AND user_id = ?",
             (conversation_id, user_id),

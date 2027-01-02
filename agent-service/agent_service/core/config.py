@@ -61,6 +61,8 @@ class RuntimeConfig(BaseModel):
     max_turns: int = Field(default=8, ge=1, le=50)
     session_db_path: Path = Path("data/conversations.sqlite3")
     tracing_enabled: bool = False
+    plan_context_ttl_seconds: int = Field(default=300, ge=1, le=86400)
+    plan_candidate_ttl_seconds: int = Field(default=60, ge=1, le=3600)
 
 
 class FileConfig(BaseModel):
@@ -107,6 +109,14 @@ class Settings(BaseModel):
     @property
     def max_turns(self) -> int:
         return self.runtime.max_turns
+
+    @property
+    def plan_context_ttl_seconds(self) -> int:
+        return self.runtime.plan_context_ttl_seconds
+
+    @property
+    def plan_candidate_ttl_seconds(self) -> int:
+        return self.runtime.plan_candidate_ttl_seconds
 
 
 def _env_value(

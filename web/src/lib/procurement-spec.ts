@@ -56,6 +56,24 @@ export interface SpecAttribute {
   source_text: string;
 }
 
+export interface SpecFact {
+  value: unknown;
+  status: "confirmed" | "pending_confirmation" | "unknown" | "conflict";
+  source: string;
+  evidence: string;
+  updated_at: string;
+}
+
+export interface SpecGap {
+  field: string;
+  label: string;
+  priority: "P0" | "P1" | "P2";
+  blocking: boolean;
+  resolution: string;
+  reason: string;
+  question_hint: string;
+}
+
 export interface ProcurementSpec {
   spec_id: string;
   conversation_id: string;
@@ -67,6 +85,9 @@ export interface ProcurementSpec {
   use_cases: UseCaseRequirement[];
   brand_preferences: BrandPreference;
   attributes: SpecAttribute[];
+  facts: Record<string, SpecFact>;
+  gaps: SpecGap[];
+  conflicts: Array<Record<string, unknown>>;
   hard_constraints: AttributeConstraint[];
   soft_preferences: AttributeConstraint[];
   missing: string[];
@@ -87,6 +108,10 @@ export function isProcurementSpec(value: unknown): value is ProcurementSpec {
     !!spec.brand_preferences &&
     typeof spec.brand_preferences === "object" &&
     Array.isArray(spec.attributes) &&
+    !!spec.facts &&
+    typeof spec.facts === "object" &&
+    Array.isArray(spec.gaps) &&
+    Array.isArray(spec.conflicts) &&
     Array.isArray(spec.hard_constraints) &&
     Array.isArray(spec.soft_preferences) &&
     Array.isArray(spec.missing)

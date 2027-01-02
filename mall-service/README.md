@@ -19,10 +19,16 @@ python -m uvicorn mall_service.main:app --reload --port 8002 --app-dir mall-serv
 - `GET /api/v1/categories/{category_id}/attributes`
 - `GET /api/v1/products?max_price=10000&min_price=6000&keyword=Studio&use_case=游戏&brand=联想&category=laptop&color=深空灰&memory_size=32GB&in_stock_only=true`
 - `GET /api/v1/products/{sku}`
+- `GET /api/v1/order-history?category=laptop&limit=5`
+- `GET /api/v1/browsing-history?category=laptop&limit=10`
+- `GET /api/v1/cart?category=laptop`
+- `POST /api/v1/cart/items`（请求体 `{"sku":"NB-B26","quantity":2}`）
 
 当前支持 `phone`（手机）和 `laptop`（电脑）两个类目。类目属性接口返回 `attributes` key 列表以及 `definitions`，其中包含名称、类型、可选值和是否必填。例如手机返回 `color`、`memory_size`、`network`，电脑返回 `color`、`memory_size`、`screen_size`。
 
 当前内置 4 个笔记本和 5 个手机 SKU，返回价格、库存、卖点、适用场景、品牌、颜色、容量、内存、显卡、屏幕、重量与续航，全部为教学用确定性 Mock 数据。品牌包含联想、华为、华硕、小米、苹果，可匹配导购中的品牌偏好；手机包含土豪金、银色、黑色、蓝色以及不同存储容量变体。
+
+用于采购 Plan 的 Mock 上下文：用户 `demo-shopper-0001` 内置一笔 16GB 旧笔记本历史订单、两条笔记本浏览记录和一台购物车候选；其他用户默认为空，可通过 `POST /api/v1/cart/items` 添加购物车项。新建的正式模拟订单也会出现在对应品类的历史订单接口中。
 
 ## 模拟订单
 

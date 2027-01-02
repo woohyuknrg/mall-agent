@@ -2,7 +2,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
 
-from agent_service.models.spec import ProcurementSpec
+from agent_service.models.plan import PurchasePlan
+from agent_service.models.spec import ProcurementSpec, UseCaseName
 
 CONVERSATION_ID_PATTERN = r"^[A-Za-z0-9_-]{8,64}$"
 
@@ -31,6 +32,7 @@ class ChatResponse(BaseModel):
     tools_used: list[str] = Field(default_factory=list)
     model: str
     spec: ProcurementSpec
+    plan: PurchasePlan | None = None
 
 
 class OrderPreview(BaseModel):
@@ -79,6 +81,28 @@ class ConversationResponse(BaseModel):
     title: str
     messages: list[ConversationMessage]
     spec: ProcurementSpec | None = None
+    plan: PurchasePlan | None = None
+
+
+class PlanSpecChanges(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    max_budget: float | None = Field(default=None, ge=0)
+    min_memory_gb: float | None = Field(default=None, ge=0)
+    use_cases: list[UseCaseName] | None = None
+
+
+class PlanSpecUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    base_plan_version: int = Field(ge=1)
+    base_spec_version: int = Field(ge=1)
+    changes: PlanSpecChanges
+
+
+class PlanStateResponse(BaseModel):
+    plan: PurchasePlan
+    spec: ProcurementSpec
 
 
 class ConversationSummary(BaseModel):

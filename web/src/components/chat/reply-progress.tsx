@@ -61,15 +61,17 @@ export function ReplyProgress({
   const running = steps?.some((step) => step.status === "running");
   const label = phase === "extracting_spec"
     ? "正在提取并保存采购 SPEC"
-    : running
-      ? "正在查询模拟商城"
-      : hasText
-        ? "正在生成回复"
-        : phase === "generating" && !steps?.length
-          ? "正在根据 SPEC 组织建议"
-          : steps?.length
-            ? "正在整理查询结果"
-            : "正在发送消息";
+    : phase === "planning"
+      ? "正在核对采购计划与信息缺口"
+      : running
+        ? "正在查询模拟商城"
+        : hasText
+          ? "正在生成回复"
+          : phase === "generating" && !steps?.length
+            ? "正在根据 SPEC 与候选组织建议"
+            : steps?.length
+              ? "正在整理查询结果"
+              : "正在发送消息";
   return (
     <div className={hasText ? "mb-2 space-y-1.5 border-b border-[var(--line)] pb-2" : "space-y-1.5"}>
       {steps && steps.length > 0 && <StepList steps={steps} />}
